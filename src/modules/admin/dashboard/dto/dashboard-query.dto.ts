@@ -85,6 +85,18 @@ export class RecentOrdersQueryDto {
   @IsOptional()
   @IsEnum(OrderStatusEnum)
   status?: OrderStatusEnum;
+
+  @IsOptional()
+  @IsEnum(DashboardPeriodEnum)
+  period?: DashboardPeriodEnum = DashboardPeriodEnum.ALL;
+
+  @IsOptional()
+  @IsISO8601()
+  startDate?: string;
+
+  @IsOptional()
+  @IsISO8601()
+  endDate?: string;
 }
 
 export class TopCategoriesQueryDto {

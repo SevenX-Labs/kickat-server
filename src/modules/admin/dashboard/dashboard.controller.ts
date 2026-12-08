@@ -56,8 +56,8 @@ export class DashboardController {
    * Breakdown of orders across all order lifecycle statuses
    */
   @Get('order-status-summary')
-  async getOrderStatusSummary() {
-    return this.dashboardService.getOrderStatusSummary();
+  async getOrderStatusSummary(@Query() query: DashboardQueryDto = {}) {
+    return this.dashboardService.getOrderStatusSummary(query);
   }
 
   /**

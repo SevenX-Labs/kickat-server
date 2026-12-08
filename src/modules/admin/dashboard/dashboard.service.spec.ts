@@ -232,6 +232,35 @@ describe('DashboardService', () => {
       expect(pending?.count).toBe(4);
       expect(pending?.percentage).toBe(40);
     });
+
+    it('should filter order status breakdown when custom startDate and endDate are passed', async () => {
+      prisma.order.count.mockResolvedValue(2);
+      prisma.order.groupBy.mockResolvedValue([
+        {
+          orderStatus: OrderStatusEnum.SHIPPED,
+          _count: { id: 1 },
+          _sum: { grandTotal: 1007.8 },
+        },
+        {
+          orderStatus: OrderStatusEnum.CANCELLED,
+          _count: { id: 1 },
+          _sum: { grandTotal: 600 },
+        },
+      ]);
+
+      const result = await service.getOrderStatusSummary({
+        period: DashboardPeriodEnum.CUSTOM,
+        startDate: '2026-10-01',
+        endDate: '2026-10-31',
+      });
+
+      expect(result.totalOrders).toBe(2);
+      const countWhere = prisma.order.count.mock.calls[0][0].where;
+      expect(countWhere.createdAt.gte).toBeInstanceOf(Date);
+      expect(countWhere.createdAt.lte).toBeInstanceOf(Date);
+      expect(countWhere.createdAt.lte.getHours()).toBe(23);
+      expect(countWhere.createdAt.lte.getMinutes()).toBe(59);
+    });
   });
 
   describe('getTopSellingCategories', () => {

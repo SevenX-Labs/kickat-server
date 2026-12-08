@@ -47,10 +47,21 @@ export class DashboardService {
 
     if (period === DashboardPeriodEnum.CUSTOM && customStart && customEnd) {
       start = new Date(customStart);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(customStart.trim())) {
+        start = new Date(`${customStart.trim()}T00:00:00.000`);
+      }
       end = new Date(customEnd);
-      const diffMs = end.getTime() - start.getTime();
-      previousEnd = new Date(start.getTime());
-      previousStart = new Date(start.getTime() - diffMs);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(customEnd.trim())) {
+        end = new Date(`${customEnd.trim()}T23:59:59.999`);
+      }
+      if (start.getTime() > end.getTime()) {
+        const tmp = start;
+        start = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 0, 0, 0, 0);
+        end = new Date(tmp.getFullYear(), tmp.getMonth(), tmp.getDate(), 23, 59, 59, 999);
+      }
+      const diffMs = Math.max(1, end.getTime() - start.getTime());
+      previousEnd = new Date(start.getTime() - 1);
+      previousStart = new Date(previousEnd.getTime() - diffMs);
       return { start, end, previousStart, previousEnd };
     }
 
@@ -153,14 +164,19 @@ export class DashboardService {
         startDate: query.startDate,
         endDate: query.endDate,
       }),
-      this.getOrderStatusSummary(),
+      this.getOrderStatusSummary(query),
       this.getTopSellingCategories({
         period,
         limit: topCategoriesLimit,
         startDate: query.startDate,
         endDate: query.endDate,
       }),
-      this.getRecentOrders({ limit: recentOrdersLimit }),
+      this.getRecentOrders({
+        limit: recentOrdersLimit,
+        period,
+        startDate: query.startDate,
+        endDate: query.endDate,
+      }),
       this.getLowStockProducts({ threshold: lowStockThreshold, limit: 10 }),
       this.getPaymentMethodSummary(query),
       this.getSalesTargets(),
@@ -291,8 +307,22 @@ export class DashboardService {
         },
       }),
 
-      // Refund / Return requests
-      this.prisma.orderReturn.count({ where: { status: 'INITIATED' } }),
+      // Refund / Return requests (all active / open returns)
+      this.prisma.orderReturn.count({
+        where: {
+          status: {
+            in: [
+              'INITIATED',
+              'PICKUP_SCHEDULED',
+              'PICKED_UP',
+              'IN_TRANSIT',
+              'RETURN_RECEIVED',
+              'COD_REFUND_PENDING',
+              'REFUND_INITIATED',
+            ],
+          },
+        },
+      }),
       this.prisma.orderReturn.count(),
 
       // Current Period revenue
@@ -400,14 +430,26 @@ export class DashboardService {
       orderBy: { createdAt: 'asc' },
     });
 
-    // Determine bucket granularity
+    // Determine bucket granularity and safe start boundary (never loop from 1970 on ALL)
+    let chartStart = new Date(start);
+    if (period === DashboardPeriodEnum.ALL && !query.startDate) {
+      if (orders.length > 0) {
+        const earliest = new Date(orders[0].createdAt);
+        chartStart = new Date(earliest.getFullYear(), earliest.getMonth(), earliest.getDate(), 0, 0, 0, 0);
+      } else {
+        chartStart = new Date(end.getTime() - 29 * 24 * 60 * 60 * 1000);
+      }
+    }
+
     let groupBy = query.groupBy;
     if (!groupBy) {
-      if (period === DashboardPeriodEnum.TODAY) {
+      const spanDays = (end.getTime() - chartStart.getTime()) / (24 * 60 * 60 * 1000);
+      if (period === DashboardPeriodEnum.TODAY || (period === DashboardPeriodEnum.CUSTOM && spanDays <= 1.1)) {
         groupBy = ChartGroupByEnum.HOUR;
       } else if (
         period === DashboardPeriodEnum.THIS_YEAR ||
-        period === DashboardPeriodEnum.TWELVE_MONTHS
+        period === DashboardPeriodEnum.TWELVE_MONTHS ||
+        ((period === DashboardPeriodEnum.ALL || period === DashboardPeriodEnum.CUSTOM) && spanDays > 60)
       ) {
         groupBy = ChartGroupByEnum.MONTH;
       } else {
@@ -462,7 +504,7 @@ export class DashboardService {
     };
 
     // Pre-populate empty intervals
-    const cursor = new Date(start);
+    const cursor = new Date(chartStart);
     while (cursor <= end) {
       const { key, label, dateStr } = formatBucketKey(cursor);
       if (!bucketsMap.has(key)) {
@@ -547,6 +589,21 @@ export class DashboardService {
     if (query.status) {
       whereClause.orderStatus = query.status;
     }
+    if (query.period && query.period !== DashboardPeriodEnum.ALL) {
+      const { start, end } = this.getDateRange(
+        query.period,
+        query.startDate,
+        query.endDate,
+      );
+      whereClause.createdAt = { gte: start, lte: end };
+    } else if (query.startDate && query.endDate) {
+      const { start, end } = this.getDateRange(
+        DashboardPeriodEnum.CUSTOM,
+        query.startDate,
+        query.endDate,
+      );
+      whereClause.createdAt = { gte: start, lte: end };
+    }
 
     const orders = await this.prisma.order.findMany({
       where: whereClause,
@@ -622,11 +679,25 @@ export class DashboardService {
   /**
    * 4. Order Status Distribution Summary (GET /api/v1/admin/dashboard/order-status-summary)
    */
-  async getOrderStatusSummary() {
-    const totalOrders = await this.prisma.order.count();
+  async getOrderStatusSummary(query: DashboardQueryDto = {}) {
+    const period = query.period || DashboardPeriodEnum.ALL;
+    const whereClause: any = {};
+    if (period !== DashboardPeriodEnum.ALL) {
+      const { start, end } = this.getDateRange(
+        period,
+        query.startDate,
+        query.endDate,
+      );
+      whereClause.createdAt = { gte: start, lte: end };
+    }
+
+    const totalOrders = await this.prisma.order.count({
+      ...(Object.keys(whereClause).length > 0 ? { where: whereClause } : {}),
+    });
 
     const statusGroups = await this.prisma.order.groupBy({
       by: ['orderStatus'],
+      ...(Object.keys(whereClause).length > 0 ? { where: whereClause } : {}),
       _count: { id: true },
       _sum: { grandTotal: true },
     });
@@ -654,6 +725,9 @@ export class DashboardService {
       OrderStatusEnum.CANCELLED,
       OrderStatusEnum.RETURN_INITIATED,
       OrderStatusEnum.RETURNED,
+      OrderStatusEnum.RTO_INITIATED,
+      OrderStatusEnum.RTO_IN_TRANSIT,
+      OrderStatusEnum.RTO_DELIVERED,
     ];
 
     const breakdown = allStatuses.map((status) => {
