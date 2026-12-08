@@ -17,11 +17,22 @@ export class AnalyticsService {
    * Helper to parse and resolve date range defaults (last 30 days if not provided)
    */
   private resolveDateRange(dto: { dateFrom?: string; dateTo?: string }) {
-    const to = dto.dateTo ? new Date(dto.dateTo) : new Date();
+    let to = dto.dateTo ? new Date(dto.dateTo) : new Date();
+    if (dto.dateTo && /^\d{4}-\d{2}-\d{2}$/.test(dto.dateTo.trim())) {
+      to = new Date(`${dto.dateTo.trim()}T23:59:59.999`);
+    }
     // Default to 30 days prior if dateFrom not supplied
-    const from = dto.dateFrom
+    let from = dto.dateFrom
       ? new Date(dto.dateFrom)
       : new Date(to.getTime() - 30 * 24 * 60 * 60 * 1000);
+    if (dto.dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dto.dateFrom.trim())) {
+      from = new Date(`${dto.dateFrom.trim()}T00:00:00.000`);
+    }
+    if (from.getTime() > to.getTime()) {
+      const tmp = from;
+      from = new Date(to.getFullYear(), to.getMonth(), to.getDate(), 0, 0, 0, 0);
+      to = new Date(tmp.getFullYear(), tmp.getMonth(), tmp.getDate(), 23, 59, 59, 999);
+    }
 
     return { from, to };
   }
