@@ -113,6 +113,9 @@ export class OrdersService {
         returns: {
           include: { items: true },
         },
+        refundAudits: {
+          orderBy: { createdAt: 'desc' },
+        },
       },
     });
 
@@ -906,7 +909,10 @@ export class OrdersService {
       const isCod = (order.paymentMethod as string) === "COD";
 
       const updated = await this.prisma.$transaction(async (tx) => {
-        const newStatus = isCod ? "COD_REFUND_PENDING" : "REFUNDED";
+        // Leave OrderReturn in REFUND_INITIATED for online payments until the
+        // gateway refund settles; do NOT mark paymentStatus = REFUNDED before
+        // initiateRefundForOrder() runs (it requires paymentStatus === COMPLETED).
+        const newStatus = isCod ? "COD_REFUND_PENDING" : "REFUND_INITIATED";
 
         const result = await tx.orderReturn.update({
           where: { id: returnId },
@@ -942,7 +948,6 @@ export class OrdersService {
             where: { id: order.id, orderStatus: { not: OrderStatusEnum.RETURNED } },
             data: {
               orderStatus: OrderStatusEnum.RETURNED,
-              paymentStatus: PaymentStatusEnum.REFUNDED,
             },
           });
         }
@@ -950,14 +955,21 @@ export class OrdersService {
         return result;
       });
 
+      let onlineRefundInitiated = false;
       if (!isCod && this.paymentsService) {
         try {
-          await this.paymentsService.initiateRefundForOrder({
+          const refundRes = await this.paymentsService.initiateRefundForOrder({
             orderId: order.id,
             reason: `QC Passed — return refund. ${dto.qcNotes || ""}`.trim(),
             actorType: "ADMIN",
             adminId,
           });
+          onlineRefundInitiated = Boolean(refundRes?.refundInitiated);
+          if (!onlineRefundInitiated) {
+            this.logger.warn(
+              `Online refund for return ${returnId} was not initiated by gateway: ${refundRes?.message || "unknown reason"}`,
+            );
+          }
         } catch (err: any) {
           this.logger.error(
             `Refund initiation failed for return ${returnId}: ${err.message}`,
@@ -965,7 +977,7 @@ export class OrdersService {
         }
       }
 
-      if (!isCod) {
+      if (!isCod && onlineRefundInitiated) {
         this.notificationsService.notifyRefundStatus({
           orderId: order.id,
           orderNumber: order.orderNumber,
@@ -976,18 +988,24 @@ export class OrdersService {
       }
 
       this.logger.log(
-        `Return ${returnId} QC PASSED. ${dto.restockItems !== false ? `Inventory restocked for ${returnRecord.items.length} item(s). ` : ""}${isCod ? "COD refund pending admin confirmation." : "Online refund initiated."}`,
+        `Return ${returnId} QC PASSED. ${dto.restockItems !== false ? `Inventory restocked for ${returnRecord.items.length} item(s). ` : ""}${isCod ? "COD refund pending admin confirmation." : onlineRefundInitiated ? "Online refund initiated." : "Online refund pending initiation."}`,
       );
 
       return {
         success: true,
         message: isCod
           ? "QC passed. Inventory restocked. COD refund pending admin confirmation."
-          : "QC passed. Inventory restocked. Refund initiated.",
+          : onlineRefundInitiated
+            ? "QC passed. Inventory restocked. Refund initiated."
+            : "QC passed. Inventory restocked. Refund queued for processing.",
         return: updated,
         qcStatus: "PASSED",
         restockedItems: dto.restockItems !== false ? returnRecord.items.length : 0,
-        refundStatus: isCod ? "COD_REFUND_PENDING" : "REFUND_INITIATED",
+        refundStatus: isCod
+          ? "COD_REFUND_PENDING"
+          : onlineRefundInitiated
+            ? "REFUND_INITIATED"
+            : "REFUND_PENDING",
       };
     }
 

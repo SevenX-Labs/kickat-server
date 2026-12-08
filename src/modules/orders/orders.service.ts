@@ -171,6 +171,74 @@ export class OrdersService {
     };
   }
 
+  /**
+   * Resolves the admin-configured return window (in days) from delivery
+   * settings, falling back to 7 days when unset.
+   */
+  private async getReturnWindowDays(): Promise<number> {
+    if (typeof this.settingsService?.getDeliverySettingsRaw !== 'function') {
+      return 7;
+    }
+    try {
+      const delivery = await this.settingsService.getDeliverySettingsRaw();
+      const days = Number(delivery?.returnWindowDays ?? 7);
+      return Number.isFinite(days) && days >= 0 ? Math.floor(days) : 7;
+    } catch {
+      return 7;
+    }
+  }
+
+  private withReturnMeta<
+    T extends {
+      orderStatus: OrderStatusEnum;
+      deliveryDate?: Date | null;
+      updatedAt?: Date | null;
+      returns?: Array<unknown>;
+    },
+  >(
+    order: T,
+    returnWindowDays: number,
+  ): T & {
+    returnable: boolean;
+    returnWindowDays: number;
+    returnEligibleUntil: Date | null;
+    returnBlockedReason: string | null;
+  } {
+    const hasReturn = Array.isArray(order.returns) && order.returns.length > 0;
+    const isDelivered = order.orderStatus === OrderStatusEnum.DELIVERED;
+    const baseDelivery = order.deliveryDate || order.updatedAt || null;
+
+    let returnEligibleUntil: Date | null = null;
+    if (isDelivered && baseDelivery && returnWindowDays > 0) {
+      returnEligibleUntil = new Date(
+        new Date(baseDelivery).getTime() + returnWindowDays * 24 * 60 * 60 * 1000,
+      );
+    }
+
+    let returnable = false;
+    let returnBlockedReason: string | null = null;
+
+    if (hasReturn) {
+      returnBlockedReason = 'Return already initiated for this order.';
+    } else if (!isDelivered) {
+      returnBlockedReason = null;
+    } else if (returnWindowDays <= 0) {
+      returnBlockedReason = 'Returns are currently disabled.';
+    } else if (returnEligibleUntil && Date.now() > returnEligibleUntil.getTime()) {
+      returnBlockedReason = `Return window of ${returnWindowDays} day${returnWindowDays === 1 ? '' : 's'} has expired.`;
+    } else {
+      returnable = true;
+    }
+
+    return {
+      ...order,
+      returnable,
+      returnWindowDays,
+      returnEligibleUntil,
+      returnBlockedReason,
+    };
+  }
+
   private validateUuid(id: string, paramName: string = 'id'): string {
     if (!id || typeof id !== 'string' || !UUID_V4_REGEX.test(id)) {
       throw new BadRequestException(`${paramName} must be a valid UUID v4`);
@@ -291,6 +359,9 @@ export class OrdersService {
         payments: true,
         returns: {
           include: { items: true },
+        },
+        refundAudits: {
+          orderBy: { createdAt: 'desc' },
         },
       },
     });
@@ -428,12 +499,14 @@ export class OrdersService {
       }
     }
 
+    const returnWindowDays = await this.getReturnWindowDays();
+
     const enrichedOrders = orders.map((ord) => {
       if (ord.items && ord.items.length > 0) {
         ord.items = enrichedItemsByOrderId.get(ord.id) ?? ord.items;
       }
-      // Additive: tell the client whether this order can still be cancelled.
-      return this.withCancellationMeta(ord);
+      // Additive: tell the client whether this order can still be cancelled or returned.
+      return this.withReturnMeta(this.withCancellationMeta(ord), returnWindowDays);
     });
 
     return {
@@ -455,15 +528,19 @@ export class OrdersService {
    * GET /orders/:id
    */
   async getOrderById(userId: string, id: string) {
-    const order = await this.findOrderAndVerifyOwnership(userId, id, {
-      allowActivePaymentAttempt: true,
-    });
+    const [order, returnWindowDays] = await Promise.all([
+      this.findOrderAndVerifyOwnership(userId, id, {
+        allowActivePaymentAttempt: true,
+      }),
+      this.getReturnWindowDays(),
+    ]);
 
     // `cancellable` drives the Cancel Order button on the order detail page;
-    // `cancellationReasons` drives the reason dropdown. Both are additive.
+    // `cancellationReasons` drives the reason dropdown; `returnable` &
+    // `returnWindowDays` drive the Return action. All are additive.
     return {
       success: true,
-      order: this.withCancellationMeta(order),
+      order: this.withReturnMeta(this.withCancellationMeta(order), returnWindowDays),
       cancellationReasons: CANCELLATION_REASON_OPTIONS,
       // Additive: true only for an order still awaiting its online payment.
       // The payment retry screen uses it; order history never sees one.
@@ -1163,6 +1240,9 @@ export class OrdersService {
         });
     }
 
+    // Invalidate tracking cache after cancellation
+    await Promise.resolve(this.redis?.del?.(CacheKeys.orderTracking(order.id))).catch(() => {});
+
     return {
       success: true,
       message: 'Order cancelled successfully',
@@ -1186,11 +1266,17 @@ export class OrdersService {
       throw new ConflictException('Order is not delivered');
     }
 
-    // Check 7-day return window
+    // Check admin-configured return window (defaults to 7 days)
+    const returnWindowDays = await this.getReturnWindowDays();
+    if (returnWindowDays <= 0) {
+      throw new ConflictException('Returns are currently disabled');
+    }
     const deliveryDate = order.deliveryDate || order.updatedAt;
-    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-    if (Date.now() - new Date(deliveryDate).getTime() > SEVEN_DAYS_MS) {
-      throw new ConflictException('Return window expired');
+    const windowMs = returnWindowDays * 24 * 60 * 60 * 1000;
+    if (Date.now() - new Date(deliveryDate).getTime() > windowMs) {
+      throw new ConflictException(
+        `Return window (${returnWindowDays} day${returnWindowDays === 1 ? '' : 's'}) expired`,
+      );
     }
 
     // Check if return is already initiated
@@ -1297,6 +1383,8 @@ export class OrdersService {
         );
       }
     }
+
+    await Promise.resolve(this.redis?.del?.(CacheKeys.orderTracking(order.id))).catch(() => {});
 
     return {
       success: true,

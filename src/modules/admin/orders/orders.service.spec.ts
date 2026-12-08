@@ -868,7 +868,7 @@ describe('Admin OrdersService', () => {
       prisma.orderReturn.update.mockResolvedValue({
         ...mockReturnRecord,
         qcStatus: 'PASSED',
-        status: 'REFUNDED',
+        status: 'REFUND_INITIATED',
       });
       prisma.order.updateMany.mockResolvedValue({ count: 1 });
       mockPaymentsService.initiateRefundForOrder.mockResolvedValue({
@@ -887,6 +887,14 @@ describe('Admin OrdersService', () => {
       expect(result.qcStatus).toBe('PASSED');
       expect(result.restockedItems).toBe(1);
       expect(result.refundStatus).toBe('REFUND_INITIATED');
+      // Payment status must NOT be flipped to REFUNDED before initiateRefundForOrder runs
+      expect(prisma.order.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.not.objectContaining({
+            paymentStatus: 'REFUNDED',
+          }),
+        }),
+      );
       expect(prisma.product.update).toHaveBeenCalledWith({
         where: { id: 'prod-1' },
         data: { stock: { increment: 2 } },

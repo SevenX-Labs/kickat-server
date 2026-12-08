@@ -19,6 +19,7 @@ import { ReturnReasonEnum } from './dto/return-order.dto';
 describe('OrdersService', () => {
   const mockSettingsServiceForOrders = {
     getTaxSettingsRaw: jest.fn().mockResolvedValue({ gstEnabled: true, gstNumber: "27AABCU9603R1ZM", gstPercentage: 18 }),
+    getDeliverySettingsRaw: jest.fn().mockResolvedValue({ returnWindowDays: 7 }),
   };
 
   let service: OrdersService;
@@ -497,6 +498,42 @@ describe('OrdersService', () => {
 
       expect(res.success).toBe(true);
       expect(res.returnId).toBe('ret_1');
+    });
+
+    it('should reject return request when delivery age exceeds admin-configured returnWindowDays', async () => {
+      mockSettingsServiceForOrders.getDeliverySettingsRaw.mockResolvedValueOnce({
+        returnWindowDays: 3,
+      });
+      const fiveDaysAgo = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
+      prisma.order.findUnique.mockResolvedValue({
+        ...mockOrder,
+        orderStatus: OrderStatusEnum.DELIVERED,
+        deliveryDate: fiveDaysAgo,
+      });
+
+      await expect(
+        service.returnOrder(mockUserId, mockOrderId, {
+          items: [{ orderItemId: mockOrderItemId, reason: ReturnReasonEnum.DAMAGED }],
+        }),
+      ).rejects.toThrow('Return window (3 days) expired');
+    });
+
+    it('should expose returnable=false and returnBlockedReason on getOrderById when return window expired', async () => {
+      mockSettingsServiceForOrders.getDeliverySettingsRaw.mockResolvedValueOnce({
+        returnWindowDays: 5,
+      });
+      const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+      prisma.order.findUnique.mockResolvedValue({
+        ...mockOrder,
+        orderStatus: OrderStatusEnum.DELIVERED,
+        deliveryDate: eightDaysAgo,
+      });
+
+      const res = await service.getOrderById(mockUserId, mockOrderId);
+
+      expect(res.order.returnable).toBe(false);
+      expect(res.order.returnWindowDays).toBe(5);
+      expect(res.order.returnBlockedReason).toBe('Return window of 5 days has expired.');
     });
   });
 

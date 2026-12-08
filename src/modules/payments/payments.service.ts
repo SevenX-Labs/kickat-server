@@ -1071,11 +1071,22 @@ export class PaymentsService {
       orderBy: { createdAt: 'desc' },
     });
 
+    // Attach latest return ID if this refund corresponds to a return
+    const latestReturn =
+      typeof (this.prisma as any).orderReturn?.findFirst === 'function'
+        ? await (this.prisma as any).orderReturn.findFirst({
+            where: { orderId: order.id },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true },
+          })
+        : null;
+
     // COD orders have no gateway capture to reverse — handled manually by admin.
     if (order.paymentMethod === PaymentMethodEnum.COD) {
       await this.prisma.refundAudit.create({
         data: {
           orderId: order.id,
+          orderReturnId: latestReturn?.id || null,
           userId: order.userId,
           paymentId: capturedPayment?.id || null,
           amount: refundAmount,
@@ -1213,6 +1224,7 @@ export class PaymentsService {
         await tx.refundAudit.create({
           data: {
             orderId: order.id,
+            orderReturnId: latestReturn?.id || null,
             userId: order.userId,
             paymentId: capturedPayment.id,
             amount: refundAmount,
@@ -1521,6 +1533,21 @@ export class PaymentsService {
                 where: { id: payment.id },
                 data: { status: PaymentStatusEnum.REFUNDED },
               });
+
+              if (typeof (tx as any).orderReturn?.updateMany === 'function') {
+                await (tx as any).orderReturn.updateMany({
+                  where: {
+                    orderId: payment.orderId,
+                    status: 'REFUND_INITIATED',
+                  },
+                  data: {
+                    status: 'REFUNDED',
+                    refundAmount: rAmt,
+                    transactionReference: refundId || null,
+                    refundedAt: new Date(),
+                  },
+                });
+              }
 
               const pendingAudit = await tx.refundAudit.findFirst({
                 where: {

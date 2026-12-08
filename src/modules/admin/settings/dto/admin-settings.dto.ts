@@ -213,6 +213,12 @@ export class UpdateDeliverySettingsDto {
   @IsOptional()
   @IsBoolean({ message: "isExtraFeeCompulsory must be a boolean" })
   isExtraFeeCompulsory?: boolean;
+
+  @IsOptional()
+  @IsNumber({}, { message: "returnWindowDays must be a number" })
+  @Min(0, { message: "returnWindowDays cannot be negative" })
+  @Max(90, { message: "returnWindowDays cannot exceed 90 days" })
+  returnWindowDays?: number;
 }
 
 

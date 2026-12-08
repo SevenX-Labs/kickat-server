@@ -81,6 +81,7 @@ export const DEFAULT_DELIVERY_SETTINGS = {
   extraFeeName: null,
   extraFeeAmount: 0,
   isExtraFeeCompulsory: true,
+  returnWindowDays: 7,
 };
 
 @Injectable()
@@ -472,6 +473,7 @@ export class SettingsService {
           extraFeeName: delivery.extraFeeName || null,
           extraFeeAmount: Number(delivery.extraFeeAmount ?? 0),
           isExtraFeeCompulsory: Boolean(delivery.isExtraFeeCompulsory ?? true),
+          returnWindowDays: Number(delivery.returnWindowDays ?? 7),
         },
         tax: {
           gstEnabled: Boolean(tax.gstEnabled),
