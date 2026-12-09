@@ -1504,6 +1504,12 @@ export class OrdersService {
       variants.map((v: any) => [v.id, v]),
     );
 
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { isVip: true },
+    });
+    const isVip = Boolean(user?.isVip);
+
     const items = pagedEntries.map((entry) => {
       const product = productMap.get(entry.productId) || null;
       const variant = entry.variantId
@@ -1540,6 +1546,7 @@ export class OrdersService {
               slug: product.slug,
               price: product.price,
               discountPrice: product.discountPrice,
+              ...(isVip && product.vipPrice ? { vipPrice: product.vipPrice } : {}),
               imageUrl: product.imageUrl,
               rating: product.rating,
               reviewsCount: product.reviewsCount,
@@ -1552,6 +1559,8 @@ export class OrdersService {
               id: variant.id,
               name: variant.name,
               price: variant.price,
+              discountPrice: variant.discountPrice,
+              ...(isVip && variant.vipPrice ? { vipPrice: variant.vipPrice } : {}),
               stock: variant.stock,
             }
           : null,

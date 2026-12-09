@@ -58,6 +58,17 @@ export class CreateVariantDto {
   @Min(0)
   discountPrice?: number;
 
+  @Transform(({ value }) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    const num = Number(value);
+    return Number.isNaN(num) ? value : num;
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  vipPrice?: number | null;
+
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -143,6 +154,17 @@ export class UpdateVariantDto {
   @IsNumber()
   @Min(0)
   discountPrice?: number;
+
+  @Transform(({ value }) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    const num = Number(value);
+    return Number.isNaN(num) ? value : num;
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  vipPrice?: number | null;
 
   @IsOptional()
   @Type(() => Number)
@@ -450,6 +472,17 @@ export class CreateProductDto {
   @Min(0)
   discountPrice?: number;
 
+  @Transform(({ value }) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    const num = Number(value);
+    return Number.isNaN(num) ? value : num;
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  vipPrice?: number | null;
+
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -636,6 +669,17 @@ export class UpdateProductDto {
   @IsNumber()
   @Min(0)
   discountPrice?: number;
+
+  @Transform(({ value }) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    const num = Number(value);
+    return Number.isNaN(num) ? value : num;
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  vipPrice?: number | null;
 
   @IsOptional()
   @Type(() => Number)

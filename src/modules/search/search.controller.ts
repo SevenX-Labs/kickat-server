@@ -14,7 +14,7 @@ import { SearchQueryDto } from './dto/search-query.dto';
 import { SearchSuggestionsQueryDto } from './dto/search-suggestions-query.dto';
 import { SearchFiltersQueryDto } from './dto/search-filters-query.dto';
 import { QueryIdParamDto } from './dto/query-id-param.dto';
-import { Auth, CurrentUser } from '../../common';
+import { Auth, CurrentUser, OptionalJwtAuthGuard } from '../../common';
 
 @Controller('search')
 @UseGuards(ThrottlerGuard)
@@ -33,12 +33,17 @@ export class SearchController {
     'guest-cart': { limit: 10000, ttl: 60000 },
     'reviews-helpful': { limit: 10000, ttl: 60000 },
   })
+  @UseGuards(OptionalJwtAuthGuard)
   @Get()
   async search(
     @Query() query: SearchQueryDto,
-    @CurrentUser('id') userId?: string,
+    @CurrentUser() user?: { id?: string; isVip?: boolean } | null,
   ) {
-    return this.searchService.search(query, userId);
+    return this.searchService.search(
+      query,
+      user?.id || undefined,
+      Boolean(user?.isVip),
+    );
   }
 
   /**

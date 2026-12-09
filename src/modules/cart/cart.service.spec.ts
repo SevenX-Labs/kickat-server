@@ -33,6 +33,9 @@ describe("CartService & Fee Calculation Engine", () => {
       update: jest.fn(),
       deleteMany: jest.fn(),
     },
+    user: {
+      findUnique: jest.fn().mockResolvedValue({ isVip: false }),
+    },
     $transaction: jest.fn((fn: any) => fn(mockPrismaService)),
   };
 
@@ -297,6 +300,31 @@ describe("CartService & Fee Calculation Engine", () => {
       await service.addCartItem("user-1", { productId: "prod-1", quantity: 1 });
 
       expect(mockPrismaService.cartItem.create).toHaveBeenCalled();
+    });
+
+    it("applies vipPrice ONLY for VIP users and hides it for non-VIP users", async () => {
+      mockRedisService.hgetall.mockResolvedValue({});
+      const mockProduct = {
+        id: "prod-vip", name: "VIP Treat", slug: "vip-treat",
+        price: 1000, discountPrice: 850, vipPrice: 699,
+        imageUrl: null, images: [], stock: 10, category: null,
+      };
+      mockPrismaService.cartItem.findMany.mockResolvedValue([
+        { id: "db-vip-1", productId: "prod-vip", variantId: null, quantity: 2, createdAt: new Date(), product: mockProduct, variant: null },
+      ]);
+
+      // Non-VIP customer gets selling price (850) and no vipPrice field
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({ isVip: false });
+      const regularCart = await service.getCart("user-regular");
+      expect((regularCart.items[0] as any).unitPrice).toBe(850);
+      expect((regularCart.items[0] as any).product.vipPrice).toBeUndefined();
+
+      // VIP customer gets vipPrice (699)
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({ isVip: true });
+      const vipCart = await service.getCart("user-vip");
+      expect((vipCart.items[0] as any).unitPrice).toBe(699);
+      expect((vipCart.items[0] as any).totalPrice).toBe(1398);
+      expect((vipCart.items[0] as any).product.vipPrice).toBe(699);
     });
   });
 });

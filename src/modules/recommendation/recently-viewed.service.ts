@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { sanitizeProductForCustomer } from '../../common/utils/pricing.util';
 
 /**
  * "Pick Up Where You Left" — returns the products the authenticated customer
@@ -24,28 +25,35 @@ export class RecentlyViewedService {
       RecentlyViewedService.MAX_LIMIT,
     );
 
-    const views = await this.prisma.recentlyViewed.findMany({
-      where: {
-        userId,
-        // Only surface products that are still available to the customer.
-        product: { deletedAt: null, status: 'ACTIVE' },
-      },
-      orderBy: { createdAt: 'desc' },
-      take,
-      include: {
-        product: {
-          include: {
-            variants: true,
-            category: { select: { id: true, name: true, slug: true } },
+    const [user, views] = await Promise.all([
+      typeof this.prisma.user?.findUnique === 'function'
+        ? this.prisma.user.findUnique({ where: { id: userId }, select: { isVip: true } })
+        : Promise.resolve(null),
+      this.prisma.recentlyViewed.findMany({
+        where: {
+          userId,
+          // Only surface products that are still available to the customer.
+          product: { deletedAt: null, status: 'ACTIVE' },
+        },
+        orderBy: { createdAt: 'desc' },
+        take,
+        include: {
+          product: {
+            include: {
+              variants: true,
+              category: { select: { id: true, name: true, slug: true } },
+            },
           },
         },
-      },
-    });
+      }),
+    ]);
+
+    const isVip = Boolean(user?.isVip);
 
     // Return full product objects (matching the product endpoints' shape) with
     // the viewedAt timestamp attached so the client can label the row.
     const products = views.map((v) => ({
-      ...v.product,
+      ...sanitizeProductForCustomer(v.product, isVip),
       viewedAt: v.createdAt,
     }));
 

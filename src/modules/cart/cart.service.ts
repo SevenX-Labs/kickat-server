@@ -8,6 +8,7 @@ import {
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SettingsService } from '../admin/settings/settings.service';
+import { resolveEffectiveUnitPrice } from '../../common/utils/pricing.util';
 import { CartCacheService, CartItemEntry } from './cart-cache.service';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { BuyNowDto } from './dto/buy-now.dto';
@@ -174,7 +175,18 @@ export class CartService {
     return fees.deliveryFee;
   }
 
-  private async enrichCartItems(entries: CartItemEntry[]) {
+  private async isCustomerVip(userId?: string): Promise<boolean> {
+    if (!userId || typeof this.prisma.user?.findUnique !== 'function') {
+      return false;
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { isVip: true },
+    });
+    return Boolean(user?.isVip);
+  }
+
+  private async enrichCartItems(entries: CartItemEntry[], isVip: boolean = false) {
     const productIds = [...new Set(entries.map((e) => e.productId))];
     const variantIds = entries
       .filter((e) => e.variantId)
@@ -211,9 +223,10 @@ export class CartService {
           return null;
         }
 
-        const unitPrice = variant
-          ? (variant as any).discountPrice ?? (variant as any).price
-          : product.discountPrice ?? product.price;
+        const unitPrice = resolveEffectiveUnitPrice(
+          variant ? (variant as any) : product,
+          isVip,
+        );
         const originalUnitPrice = variant ? (variant as any).price : product.price;
         const itemTotal = unitPrice * entry.quantity;
         subtotal += itemTotal;
@@ -232,6 +245,7 @@ export class CartService {
             slug: product.slug,
             price: product.price,
             discountPrice: product.discountPrice,
+            ...(isVip && product.vipPrice ? { vipPrice: product.vipPrice } : {}),
             imageUrl: product.imageUrl,
             images: product.images,
             stock: product.stock,
@@ -243,6 +257,9 @@ export class CartService {
                 name: (variant as any).name,
                 price: (variant as any).price,
                 discountPrice: (variant as any).discountPrice,
+                ...(isVip && (variant as any).vipPrice
+                  ? { vipPrice: (variant as any).vipPrice }
+                  : {}),
                 stock: (variant as any).stock,
                 imageUrl: (variant as any).imageUrl,
                 images: (variant as any).images,
@@ -277,11 +294,14 @@ export class CartService {
    */
   async getCart(userId: string) {
     const cacheKey = CartCacheService.cartKey(userId);
-    const cachedItems = await this.cartCache.getCart(cacheKey);
+    const [cachedItems, isVip] = await Promise.all([
+      this.cartCache.getCart(cacheKey),
+      this.isCustomerVip(userId),
+    ]);
 
     if (cachedItems) {
       const { formattedItems, subtotal, originalTotal, staleFieldKeys } =
-        await this.enrichCartItems(cachedItems);
+        await this.enrichCartItems(cachedItems, isVip);
 
       if (staleFieldKeys.length > 0) {
         await this.cartCache.removeItems(cacheKey, staleFieldKeys);
@@ -322,9 +342,10 @@ export class CartService {
     let originalTotal = 0;
 
     const formattedItems = items.map((item) => {
-      const unitPrice = item.variant
-        ? item.variant.discountPrice ?? item.variant.price
-        : item.product.discountPrice ?? item.product.price;
+      const unitPrice = resolveEffectiveUnitPrice(
+        item.variant ? item.variant : item.product,
+        isVip,
+      );
       const originalUnitPrice = item.variant
         ? item.variant.price
         : item.product.price;
@@ -346,6 +367,9 @@ export class CartService {
           slug: item.product.slug,
           price: item.product.price,
           discountPrice: item.product.discountPrice,
+          ...(isVip && (item.product as any).vipPrice
+            ? { vipPrice: (item.product as any).vipPrice }
+            : {}),
           imageUrl: item.product.imageUrl,
           images: item.product.images,
           stock: item.product.stock,
@@ -357,6 +381,9 @@ export class CartService {
               name: item.variant.name,
               price: item.variant.price,
               discountPrice: item.variant.discountPrice,
+              ...(isVip && (item.variant as any).vipPrice
+                ? { vipPrice: (item.variant as any).vipPrice }
+                : {}),
               stock: item.variant.stock,
               imageUrl: item.variant.imageUrl,
               images: item.variant.images,
@@ -541,13 +568,14 @@ export class CartService {
       throw new BadRequestException("Quantity must be greater than 0");
     }
 
-    const { product, variant: variantObj, availableStock } = await this.validateProductAndVariant(
-      dto.productId,
-      dto.variantId,
+    const [{ product, variant: variantObj, availableStock }, isVip] = await Promise.all([
+      this.validateProductAndVariant(dto.productId, dto.variantId),
+      this.isCustomerVip(userId),
+    ]);
+    const unitPrice = resolveEffectiveUnitPrice(
+      variantObj ? variantObj : product,
+      isVip,
     );
-    const unitPrice = variantObj
-      ? variantObj.discountPrice ?? variantObj.price
-      : product.discountPrice ?? product.price;
 
     if (dto.quantity > availableStock) {
       throw new ConflictException('Insufficient stock available');

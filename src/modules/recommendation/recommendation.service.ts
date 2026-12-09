@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PetSpecies, Product } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { sanitizeProductsForCustomer } from '../../common/utils/pricing.util';
 
 /**
  * ---------------------------------------------------------------------------
@@ -89,6 +90,15 @@ export class RecommendationService {
       RecommendationService.MAX_LIMIT,
     );
 
+    const user =
+      typeof this.prisma.user?.findUnique === 'function'
+        ? await this.prisma.user.findUnique({
+            where: { id: userId },
+            select: { isVip: true },
+          })
+        : null;
+    const isVip = Boolean(user?.isVip);
+
     const profile = await this.buildInterestProfile(userId);
 
     // ---- Cold start: no signals at all -> fallback, do NOT fabricate ----
@@ -97,7 +107,7 @@ export class RecommendationService {
       return {
         success: true,
         personalized: false,
-        products,
+        products: sanitizeProductsForCustomer(products, isVip),
       };
     }
 
@@ -124,14 +134,14 @@ export class RecommendationService {
       return {
         success: true,
         personalized: false,
-        products,
+        products: sanitizeProductsForCustomer(products, isVip),
       };
     }
 
     return {
       success: true,
       personalized: true,
-      products: ranked,
+      products: sanitizeProductsForCustomer(ranked, isVip),
     };
   }
 

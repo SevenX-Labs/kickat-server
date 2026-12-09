@@ -1,0 +1,5 @@
+-- AlterTable
+ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "vipPrice" DOUBLE PRECISION;
+
+-- AlterTable
+ALTER TABLE "product_variants" ADD COLUMN IF NOT EXISTS "vipPrice" DOUBLE PRECISION;

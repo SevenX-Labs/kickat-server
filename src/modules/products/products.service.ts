@@ -3,6 +3,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
 import { CacheKeys } from '../../common/redis/cache-keys';
 import {
+  sanitizeProductForCustomer,
+  sanitizeProductsForCustomer,
+} from '../../common/utils/pricing.util';
+import {
   ProductCatalogSortEnum,
   ProductsQueryDto,
 } from './dto/products-query.dto';
@@ -21,7 +25,7 @@ export class ProductsService {
   /**
    * GET /products
    */
-  async getProducts(query: ProductsQueryDto) {
+  async getProducts(query: ProductsQueryDto, isVip: boolean = false) {
     const page = query.page || 1;
     const limit = query.limit || 10;
     const skip = (page - 1) * limit;
@@ -78,21 +82,26 @@ export class ProductsService {
         limit,
         totalPages: Math.ceil(total / limit),
       },
-      products,
+      products: sanitizeProductsForCustomer(products, isVip),
     };
   }
 
   /**
    * GET /products/:idOrSlug
    */
-  async getProductById(idOrSlug: string) {
-    return this.getProductByIdOrSlug(idOrSlug);
+  async getProductById(idOrSlug: string, isVip: boolean = false) {
+    return this.getProductByIdOrSlug(idOrSlug, isVip);
   }
 
-  async getProductByIdOrSlug(idOrSlug: string) {
+  async getProductByIdOrSlug(idOrSlug: string, isVip: boolean = false) {
     const cacheKey = CacheKeys.productDetails(idOrSlug);
     const cached = await this.redis.get<any>(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      return {
+        ...cached,
+        product: sanitizeProductForCustomer(cached.product, isVip),
+      };
+    }
 
     const isUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -123,13 +132,16 @@ export class ProductsService {
     if (product.id !== idOrSlug) {
       await this.redis.set(CacheKeys.productDetails(product.id), result, 1800);
     }
-    return result;
+    return {
+      ...result,
+      product: sanitizeProductForCustomer(result.product, isVip),
+    };
   }
 
   /**
    * GET /products/:id/variants
    */
-  async getProductVariants(id: string) {
+  async getProductVariants(id: string, isVip: boolean = false) {
     const product = await this.prisma.product.findUnique({
       where: { id },
       select: { id: true },
@@ -146,7 +158,13 @@ export class ProductsService {
     return {
       success: true,
       productId: id,
-      variants,
+      variants: isVip
+        ? variants
+        : variants.map((v: any) => {
+            if (!v || !('vipPrice' in v)) return v;
+            const { vipPrice: _ignored, ...rest } = v;
+            return rest;
+          }),
     };
   }
 
@@ -230,7 +248,11 @@ export class ProductsService {
   /**
    * GET /products/:id/related
    */
-  async getRelatedProducts(id: string, limit: number = 10) {
+  async getRelatedProducts(
+    id: string,
+    limit: number = 10,
+    isVip: boolean = false,
+  ) {
     const target = await this.prisma.product.findUnique({
       where: { id },
     });
@@ -254,7 +276,7 @@ export class ProductsService {
     return {
       success: true,
       productId: id,
-      relatedProducts: related,
+      relatedProducts: sanitizeProductsForCustomer(related, isVip),
     };
   }
 

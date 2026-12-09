@@ -1,5 +1,6 @@
 import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
 import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
+import { CurrentUser, OptionalJwtAuthGuard } from '../../common';
 import { ProductsService } from './products.service';
 import { ProductsQueryDto } from './dto/products-query.dto';
 import { ProductIdParamDto } from './dto/product-id-param.dto';
@@ -23,27 +24,39 @@ export class ProductsController {
     'guest-cart': { limit: 10000, ttl: 60000 },
     'reviews-helpful': { limit: 10000, ttl: 60000 },
   })
+  @UseGuards(OptionalJwtAuthGuard)
   @Get()
-  async getProducts(@Query() query: ProductsQueryDto) {
-    return this.productsService.getProducts(query);
+  async getProducts(
+    @Query() query: ProductsQueryDto,
+    @CurrentUser() user?: { isVip?: boolean } | null,
+  ) {
+    return this.productsService.getProducts(query, Boolean(user?.isVip));
   }
 
   /**
    * GET /products/:id (120 req / min / user)
    */
   @Throttle({ products: { limit: 120, ttl: 60000 } })
+  @UseGuards(OptionalJwtAuthGuard)
   @Get(':id')
-  async getProductById(@Param() params: ProductIdParamDto) {
-    return this.productsService.getProductById(params.id);
+  async getProductById(
+    @Param() params: ProductIdParamDto,
+    @CurrentUser() user?: { isVip?: boolean } | null,
+  ) {
+    return this.productsService.getProductById(params.id, Boolean(user?.isVip));
   }
 
   /**
    * GET /products/:id/variants (120 req / min / user)
    */
   @Throttle({ products: { limit: 120, ttl: 60000 } })
+  @UseGuards(OptionalJwtAuthGuard)
   @Get(':id/variants')
-  async getProductVariants(@Param() params: ProductIdParamDto) {
-    return this.productsService.getProductVariants(params.id);
+  async getProductVariants(
+    @Param() params: ProductIdParamDto,
+    @CurrentUser() user?: { isVip?: boolean } | null,
+  ) {
+    return this.productsService.getProductVariants(params.id, Boolean(user?.isVip));
   }
 
   /**
@@ -77,12 +90,18 @@ export class ProductsController {
    * GET /products/:id/related (120 req / min / user)
    */
   @Throttle({ products: { limit: 120, ttl: 60000 } })
+  @UseGuards(OptionalJwtAuthGuard)
   @Get(':id/related')
   async getRelatedProducts(
     @Param() params: ProductIdParamDto,
     @Query() query: ProductRelatedQueryDto,
+    @CurrentUser() user?: { isVip?: boolean } | null,
   ) {
-    return this.productsService.getRelatedProducts(params.id, query.limit);
+    return this.productsService.getRelatedProducts(
+      params.id,
+      query.limit,
+      Boolean(user?.isVip),
+    );
   }
 
   /**

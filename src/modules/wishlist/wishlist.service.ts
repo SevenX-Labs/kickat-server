@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
+import { sanitizeProductForCustomer } from "../../common/utils/pricing.util";
 import { WishlistQueryDto } from "./dto/wishlist-query.dto";
 import { AddToWishlistDto } from "./dto/add-to-wishlist.dto";
 
@@ -20,7 +21,11 @@ export class WishlistService {
     const limit = query.limit || 10;
     const skip = (page - 1) * limit;
 
-    const [items, total] = await Promise.all([
+    const [user, items, total] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { isVip: true },
+      }),
       this.prisma.wishlistItem.findMany({
         where: { userId },
         orderBy: { createdAt: "desc" },
@@ -38,6 +43,20 @@ export class WishlistService {
       this.prisma.wishlistItem.count({ where: { userId } }),
     ]);
 
+    const isVip = Boolean(user?.isVip);
+    const sanitizedItems = isVip
+      ? items
+      : items.map((entry: any) => ({
+          ...entry,
+          product: sanitizeProductForCustomer(entry.product, false),
+          variant: entry.variant
+            ? (() => {
+                const { vipPrice: _ignored, ...rest } = entry.variant;
+                return rest;
+              })()
+            : null,
+        }));
+
     return {
       success: true,
       meta: {
@@ -46,7 +65,7 @@ export class WishlistService {
         limit,
         totalPages: Math.ceil(total / limit),
       },
-      items,
+      items: sanitizedItems,
     };
   }
 

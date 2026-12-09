@@ -15,6 +15,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
 import { CacheKeys } from '../../common/redis/cache-keys';
 import { SettingsService } from '../admin/settings/settings.service';
+import { resolveEffectiveUnitPrice } from '../../common/utils/pricing.util';
 import { ConfigService } from '@nestjs/config';
 import { PaymentsService } from '../payments/payments.service';
 import { PaymentMethodType } from '../payments/dto/create-payment-order.dto';
@@ -137,6 +138,17 @@ export class CheckoutService {
     );
   }
 
+  private async isCustomerVip(userId?: string): Promise<boolean> {
+    if (!userId || typeof this.prisma.user?.findUnique !== 'function') {
+      return false;
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { isVip: true },
+    });
+    return Boolean(user?.isVip);
+  }
+
   private async computeDeliveryFee(subtotal: number): Promise<number> {
     const fees = await this.computeFees(subtotal);
     return fees.deliveryFee;
@@ -177,9 +189,12 @@ export class CheckoutService {
         throw new ConflictException("Insufficient stock available");
       }
 
-      const unitPrice = variant
-        ? variant.discountPrice ?? variant.price
-        : product.discountPrice ?? product.price;
+      const isVip = await this.isCustomerVip(userId);
+      const unitPrice = resolveEffectiveUnitPrice(
+        variant ? variant : product,
+        isVip,
+      );
+      const originalPrice = variant ? variant.price : product.price;
       const subtotal = unitPrice * qty;
       const fees = await this.computeFees(subtotal);
 
@@ -204,6 +219,7 @@ export class CheckoutService {
           sku: variant?.sku || product.sku || null,
           image: (variant?.images && variant.images[0]) || (product.images && product.images[0]) || null,
           price: unitPrice,
+          originalPrice,
           quantity: qty,
           itemTotal: subtotal,
         },
@@ -237,11 +253,13 @@ export class CheckoutService {
       orderBy: { isDefault: 'desc' },
     });
 
+    const isVip = await this.isCustomerVip(userId);
     let subtotal = 0;
     for (const item of cartItems) {
-      const price = item.variant
-        ? item.variant.discountPrice ?? item.variant.price
-        : item.product.discountPrice ?? item.product.price;
+      const price = resolveEffectiveUnitPrice(
+        item.variant ? item.variant : item.product,
+        isVip,
+      );
       subtotal += price * item.quantity;
     }
 
@@ -388,11 +406,13 @@ export class CheckoutService {
       include: { product: true, variant: true },
     });
 
+    const isVip = await this.isCustomerVip(userId);
     let cartSubtotal = 0;
     for (const item of cartItems) {
-      const price = item.variant
-        ? item.variant.discountPrice ?? item.variant.price
-        : item.product.discountPrice ?? item.product.price;
+      const price = resolveEffectiveUnitPrice(
+        item.variant ? item.variant : item.product,
+        isVip,
+      );
       cartSubtotal += price * item.quantity;
     }
 
@@ -619,6 +639,7 @@ export class CheckoutService {
     }
 
     // Revalidate products and variants & calculate subtotal
+    const isVip = await this.isCustomerVip(userId);
     let subtotal = 0;
     const orderItemDataList: any[] = [];
 
@@ -636,9 +657,10 @@ export class CheckoutService {
         }
       }
 
-      const price = item.variant
-        ? item.variant.discountPrice ?? item.variant.price
-        : item.product.discountPrice ?? item.product.price;
+      const price = resolveEffectiveUnitPrice(
+        item.variant ? item.variant : item.product,
+        isVip,
+      );
       const totalPrice = price * item.quantity;
       subtotal += totalPrice;
 

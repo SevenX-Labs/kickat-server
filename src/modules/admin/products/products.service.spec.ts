@@ -238,6 +238,44 @@ describe('Admin ProductsService', () => {
       );
     });
 
+    it('should reject vipPrice higher than selling price and save valid vipPrice', async () => {
+      prisma.category.findUnique.mockResolvedValue({ id: 'cat-1' });
+      prisma.product.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.createProduct({
+          name: 'Invalid VIP Product',
+          price: 1000,
+          discountPrice: 800,
+          vipPrice: 850,
+          categoryId: 'cat-1',
+          images: ['https://example.com/img1.jpg'],
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      let createdData: any = null;
+      prisma.product.create.mockImplementation(({ data }: any) => {
+        createdData = data;
+        return { id: 'prod-vip', ...data };
+      });
+
+      const validRes = await service.createProduct({
+        name: 'Valid VIP Product',
+        price: 1000,
+        discountPrice: 800,
+        vipPrice: 699,
+        categoryId: 'cat-1',
+        images: ['https://example.com/img1.jpg'],
+        shippingWeightKg: 0.5,
+        shippingLengthCm: 10,
+        shippingBreadthCm: 10,
+        shippingHeightCm: 10,
+      });
+
+      expect(validRes.success).toBe(true);
+      expect(createdData.vipPrice).toBe(699);
+    });
+
     it('should throw BadRequestException if duplicate variant SKUs are provided', async () => {
       prisma.category.findUnique.mockResolvedValue({ id: 'cat-1' });
 

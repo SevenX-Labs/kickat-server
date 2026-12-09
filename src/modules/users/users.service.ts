@@ -109,35 +109,47 @@ export class UsersService {
   }
 
   async getRecentlyViewed(userId: string) {
-    const views = await this.prisma.recentlyViewed.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-      take: 20,
-      include: {
-        product: {
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-            price: true,
-            discountPrice: true,
-            rating: true,
-            imageUrl: true,
-            stock: true,
-            status: true,
+    const [user, views] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { isVip: true },
+      }),
+      this.prisma.recentlyViewed.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+        include: {
+          product: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              price: true,
+              discountPrice: true,
+              vipPrice: true,
+              rating: true,
+              imageUrl: true,
+              stock: true,
+              status: true,
+            },
           },
         },
-      },
-    });
+      }),
+    ]);
 
+    const isVip = Boolean(user?.isVip);
     return {
       success: true,
       data: views
         .filter((v) => v.product !== null && v.product.status === 'ACTIVE')
-        .map((v) => ({
-          ...v.product,
-          viewedAt: v.createdAt,
-        })),
+        .map((v) => {
+          const prod = { ...v.product } as any;
+          if (!isVip) delete prod.vipPrice;
+          return {
+            ...prod,
+            viewedAt: v.createdAt,
+          };
+        }),
     };
   }
 

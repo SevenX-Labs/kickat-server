@@ -263,6 +263,7 @@ model Product {
   materials         String?
   price             Float
   discountPrice     Float?
+  vipPrice          Float?
   stock             Int                @default(100)
   rating            Float              @default(4.5)
   reviewsCount      Int                @default(0)
@@ -317,6 +318,7 @@ model ProductVariant {
   sku           String?         @unique
   price         Float
   discountPrice Float?
+  vipPrice      Float?
   stock             Int             @default(50)
   shippingWeightKg  Float?
   shippingLengthCm  Float?

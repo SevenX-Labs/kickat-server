@@ -457,6 +457,7 @@ export class ProductsService {
               sku: true,
               price: true,
               discountPrice: true,
+              vipPrice: true,
               stock: true,
               attributes: true,
               imageUrl: true,
@@ -585,6 +586,23 @@ export class ProductsService {
       throw new BadRequestException(
         'Discount price (selling price) cannot exceed regular price (MRP)',
       );
+    }
+
+    const effectiveSellingForVip =
+      dto.discountPrice !== undefined &&
+      dto.discountPrice !== null &&
+      dto.discountPrice > 0
+        ? dto.discountPrice
+        : dto.price;
+    if (dto.vipPrice !== undefined && dto.vipPrice !== null) {
+      if (dto.vipPrice < 0) {
+        throw new BadRequestException('VIP price cannot be negative');
+      }
+      if (dto.vipPrice > effectiveSellingForVip) {
+        throw new BadRequestException(
+          'VIP price cannot exceed selling price',
+        );
+      }
     }
 
     // 2. Canonical image normalization & products namespace relocation
@@ -797,6 +815,24 @@ export class ProductsService {
             );
           }
         }
+        if (v.vipPrice !== undefined && v.vipPrice !== null) {
+          if (v.vipPrice < 0) {
+            throw new BadRequestException(
+              `Variant "${v.name}" vipPrice cannot be negative`,
+            );
+          }
+          const vSelling =
+            v.discountPrice !== undefined &&
+            v.discountPrice !== null &&
+            v.discountPrice > 0
+              ? v.discountPrice
+              : v.price;
+          if (v.vipPrice > vSelling) {
+            throw new BadRequestException(
+              `Variant "${v.name}" vipPrice (${v.vipPrice}) cannot exceed selling price (${vSelling})`,
+            );
+          }
+        }
       }
     }
 
@@ -827,6 +863,7 @@ export class ProductsService {
               : null,
           price: dto.price,
           discountPrice: dto.discountPrice || null,
+          vipPrice: dto.vipPrice !== undefined && dto.vipPrice !== null && dto.vipPrice > 0 ? dto.vipPrice : null,
           stock: effectiveStock,
           brand: dto.brand || null,
           petSpecies: dto.petSpecies || null,
@@ -859,6 +896,7 @@ export class ProductsService {
                     sku: v.sku || null,
                     price: v.price,
                     discountPrice: v.discountPrice || null,
+                    vipPrice: v.vipPrice !== undefined && v.vipPrice !== null && v.vipPrice > 0 ? v.vipPrice : null,
                     stock: v.stock ?? 0,
                     attributes: v.attributes || {},
                     shippingWeightKg: v.shippingWeightKg !== undefined && v.shippingWeightKg !== null ? v.shippingWeightKg : null,
@@ -953,6 +991,25 @@ export class ProductsService {
       throw new BadRequestException(
         'Discount price (selling price) cannot exceed regular price (MRP)',
       );
+    }
+
+    const effectiveVipPrice =
+      dto.vipPrice !== undefined ? dto.vipPrice : existing.vipPrice;
+    const effectiveSellingForVip =
+      effectiveDiscountPrice !== null &&
+      effectiveDiscountPrice !== undefined &&
+      effectiveDiscountPrice > 0
+        ? effectiveDiscountPrice
+        : effectivePrice;
+    if (effectiveVipPrice !== null && effectiveVipPrice !== undefined) {
+      if (effectiveVipPrice < 0) {
+        throw new BadRequestException('VIP price cannot be negative');
+      }
+      if (effectiveVipPrice > effectiveSellingForVip) {
+        throw new BadRequestException(
+          'VIP price cannot exceed selling price',
+        );
+      }
     }
 
     if (dto.images && dto.images.length > 5) {
@@ -1117,6 +1174,24 @@ export class ProductsService {
             );
           }
         }
+        if (v.vipPrice !== undefined && v.vipPrice !== null) {
+          if (v.vipPrice < 0) {
+            throw new BadRequestException(
+              `Variant "${v.name}" vipPrice cannot be negative`,
+            );
+          }
+          const vSelling =
+            v.discountPrice !== undefined &&
+            v.discountPrice !== null &&
+            v.discountPrice > 0
+              ? v.discountPrice
+              : v.price;
+          if (v.vipPrice > vSelling) {
+            throw new BadRequestException(
+              `Variant "${v.name}" vipPrice (${v.vipPrice}) cannot exceed selling price (${vSelling})`,
+            );
+          }
+        }
       }
     }
 
@@ -1201,6 +1276,9 @@ export class ProductsService {
           ...(dto.price !== undefined && { price: dto.price }),
           ...(dto.discountPrice !== undefined && {
             discountPrice: dto.discountPrice,
+          }),
+          ...(dto.vipPrice !== undefined && {
+            vipPrice: dto.vipPrice !== null && dto.vipPrice > 0 ? dto.vipPrice : null,
           }),
           ...(dto.stock !== undefined && { stock: dto.stock }),
           ...(dto.brand !== undefined && { brand: dto.brand }),
@@ -1344,6 +1422,7 @@ export class ProductsService {
                 sku: v.sku || null,
                 price: v.price,
                 discountPrice: v.discountPrice || null,
+                vipPrice: v.vipPrice !== undefined && v.vipPrice !== null && v.vipPrice > 0 ? v.vipPrice : null,
                 stock: newVStock,
                 attributes: v.attributes || {},
                 ...(v.shippingWeightKg !== undefined && {
@@ -1374,6 +1453,7 @@ export class ProductsService {
                 sku: v.sku || null,
                 price: v.price,
                 discountPrice: v.discountPrice || null,
+                vipPrice: v.vipPrice !== undefined && v.vipPrice !== null && v.vipPrice > 0 ? v.vipPrice : null,
                 stock: v.stock ?? 0,
                 attributes: v.attributes || {},
                 shippingWeightKg: v.shippingWeightKg !== undefined && v.shippingWeightKg !== null ? v.shippingWeightKg : null,

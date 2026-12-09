@@ -7,6 +7,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
 import { CacheKeys } from '../../common/redis/cache-keys';
 import { SearchQueryDto, SearchSortEnum } from './dto/search-query.dto';
+import { sanitizeProductsForCustomer } from '../../common/utils/pricing.util';
 
 @Injectable()
 export class SearchService {
@@ -18,7 +19,11 @@ export class SearchService {
   /**
    * GET /search (Full-text product search with filters)
    */
-  async search(dto: SearchQueryDto, userId?: string) {
+  async search(
+    dto: SearchQueryDto,
+    userId?: string,
+    isVip: boolean = false,
+  ) {
     const page = dto.page || 1;
     const limit = dto.limit || 10;
     const skip = (page - 1) * limit;
@@ -98,7 +103,7 @@ export class SearchService {
         limit,
         totalPages: Math.ceil(total / limit),
       },
-      products,
+      products: sanitizeProductsForCustomer(products, isVip),
     };
   }
 
