@@ -226,10 +226,14 @@ export class EkartProvider implements ShippingProvider {
       let safeError = `HTTP ${response.status} ${response.statusText}`;
       try {
         const errorJson = (await response.json()) as Record<string, unknown>;
-        safeError =
-          (errorJson.message as string) ||
-          (errorJson.error as string) ||
-          JSON.stringify(errorJson);
+        const primary =
+          (errorJson.message as string) || (errorJson.error as string) || '';
+        const detail =
+          (errorJson.description as string) ||
+          (errorJson.details as string) ||
+          '';
+        const combined = [primary, detail].filter(Boolean).join(' - ');
+        safeError = combined || JSON.stringify(errorJson);
       } catch {
         // Body was not JSON
       }
@@ -489,7 +493,6 @@ export class EkartProvider implements ShippingProvider {
       invoice_number: params.orderNumber,
       invoice_date: invoiceDate,
       consignee_name: rawName,
-      consignee_alternate_phone: cleanPhone,
       products_desc: productDesc,
       payment_mode: isCod ? 'COD' : 'Prepaid',
       category_of_goods: 'General Merchandise',
@@ -756,7 +759,6 @@ export class EkartProvider implements ShippingProvider {
       invoice_number: returnOrderNumber,
       invoice_date: new Date().toISOString().split('T')[0],
       consignee_name: rawName,
-      consignee_alternate_phone: cleanPhone,
       products_desc: productsDesc,
       payment_mode: 'Pickup',
       category_of_goods: 'General Merchandise',
