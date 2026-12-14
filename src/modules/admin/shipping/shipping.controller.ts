@@ -48,6 +48,15 @@ export class ShippingController {
   }
 
   /**
+   * POST /api/v1/admin/shipments/:id/book
+   * Push / retry booking a forward shipment on Ekart
+   */
+  @Post(':id/book')
+  async bookEkartShipment(@Param('id') id: string) {
+    return this.shippingService.bookEkartShipment(id);
+  }
+
+  /**
    * POST /api/v1/admin/shipments/:id/assign
    * Assign courier partner and generate AWB number
    */

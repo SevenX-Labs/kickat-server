@@ -12,6 +12,7 @@ import {
 } from './providers/shipping-provider.interface';
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -1529,5 +1530,49 @@ export class ShippingService {
         shiprocketShipmentId: order.shiprocketShipmentId,
       },
     };
+  }
+
+  /**
+   * Manually push / retry booking a forward Ekart shipment for an eligible order.
+   */
+  async bookEkartShipment(orderIdentifier: string) {
+    const order = await this.findOrderByAnyIdentifier(orderIdentifier);
+
+    if (order.orderStatus === OrderStatusEnum.CANCELLED) {
+      throw new BadRequestException(
+        'Cannot push a cancelled order to Ekart.',
+      );
+    }
+
+    if (
+      order.orderStatus === OrderStatusEnum.PENDING &&
+      String(order.paymentMethod || '').toUpperCase() !== 'COD'
+    ) {
+      throw new BadRequestException(
+        'Cannot push order to Ekart while online payment is still pending.',
+      );
+    }
+
+    if (
+      !this.shippingProvider ||
+      this.shippingProvider.providerName === 'UNCONFIGURED'
+    ) {
+      throw new BadRequestException(
+        'Ekart shipping provider is not configured on the server.',
+      );
+    }
+
+    try {
+      return await this.createShipmentForOrder(order.id);
+    } catch (err: unknown) {
+      if (err instanceof HttpException) {
+        throw err;
+      }
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to book shipment on Ekart.';
+      throw new BadRequestException(message);
+    }
   }
 }
