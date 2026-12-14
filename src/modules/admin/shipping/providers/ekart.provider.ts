@@ -22,6 +22,20 @@ export interface EkartAuthResponse {
   token_type: string;
 }
 
+export interface EkartV2ServiceabilityResponse {
+  status?: boolean;
+  pincode?: number;
+  remark?: string;
+  details?: {
+    cod?: boolean;
+    max_cod_amount?: number;
+    forward_pickup?: boolean;
+    forward_drop?: boolean;
+    reverse_pickup?: boolean;
+    reverse_drop?: boolean;
+  };
+}
+
 export interface EkartCreateShipmentResponse {
   status: boolean;
   remark: string;
@@ -334,14 +348,26 @@ export class EkartProvider implements ShippingProvider {
       ...(isCod ? { codAmount: '1000' } : {}),
     };
 
-    const res = await this.requestWithAuth<EkartServiceabilityResponse[]>(
-      '/data/v3/serviceability',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    );
+    // Query v3 (rates/TAT) and v2 (authoritative COD & forward_drop flags) in parallel
+    const [v3Outcome, v2Outcome] = await Promise.allSettled([
+      this.requestWithAuth<EkartServiceabilityResponse[]>(
+        '/data/v3/serviceability',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      ),
+      this.requestWithAuth<EkartV2ServiceabilityResponse>(
+        `/api/v2/serviceability/${encodeURIComponent(dropPincode)}`,
+        { method: 'GET' },
+      ),
+    ]);
 
+    if (v3Outcome.status === 'rejected') {
+      throw v3Outcome.reason;
+    }
+
+    const res = v3Outcome.value;
     if (!Array.isArray(res) || res.length === 0) {
       return {
         isServiceable: false,
@@ -350,6 +376,27 @@ export class EkartProvider implements ShippingProvider {
         raw: [],
       };
     }
+
+    const v2 = v2Outcome.status === 'fulfilled' ? v2Outcome.value : null;
+    if (
+      v2 &&
+      (v2.status === false || v2.details?.forward_drop === false)
+    ) {
+      return {
+        isServiceable: false,
+        pincode: dropPincode,
+        codAvailable: false,
+        raw: res,
+      };
+    }
+
+    // Ekart v3 returns rates even when COD is unsupported for the pincode;
+    // v2 details.cod / max_cod_amount holds the authoritative COD flag.
+    const codAvailable = v2?.details
+      ? Boolean(v2.details.cod) &&
+        (v2.details.max_cod_amount === undefined ||
+          v2.details.max_cod_amount > 0)
+      : isCod;
 
     const first = res[0];
     const tatMax = first.tat?.max ?? first.tat?.min;
@@ -371,7 +418,7 @@ export class EkartProvider implements ShippingProvider {
     return {
       isServiceable: true,
       pincode: dropPincode,
-      codAvailable: isCod,
+      codAvailable,
       estimatedDeliveryDays: estimatedDays,
       estimatedDeliveryDate: estimatedDate,
       shippingCharge: shippingCharge && !isNaN(shippingCharge) ? shippingCharge : undefined,
