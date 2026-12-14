@@ -149,10 +149,23 @@ export class ProfileService {
       }
     }
 
-    const cleanPhone = dto.phone ? dto.phone.replace(/[\s-]/g, '') : undefined;
+    const rawPhone = dto.phone ? dto.phone.replace(/[\s-]/g, '').trim() : '';
+    let cleanPhone: string | undefined;
+    if (rawPhone) {
+      const digits = rawPhone.replace(/\D/g, '');
+      if (digits.length === 10 && /^[6-9]/.test(digits)) {
+        cleanPhone = `+91${digits}`;
+      } else if (digits.length === 12 && digits.startsWith('91') && /^[6-9]/.test(digits.slice(2))) {
+        cleanPhone = `+${digits}`;
+      } else {
+        cleanPhone = rawPhone;
+      }
+    }
+
+    const isPhoneChanging = Boolean(cleanPhone && cleanPhone !== existingUser.phone);
 
     // Check phone uniqueness if phone is changing
-    if (cleanPhone && cleanPhone !== existingUser.phone) {
+    if (isPhoneChanging) {
       const phoneTaken = await this.prisma.user.findFirst({
         where: { phone: cleanPhone, NOT: { id: userId } },
       });
@@ -169,6 +182,7 @@ export class ProfileService {
         name: dto.name,
         ...(dto.email && { email: dto.email }),
         ...(cleanPhone && { phone: cleanPhone }),
+        ...(isPhoneChanging && { isPhoneVerified: false }),
         ...(dto.gender && { gender: dto.gender as any }),
         ...(dobValue && { dob: dobValue }),
       },
@@ -184,6 +198,7 @@ export class ProfileService {
     await this.updateBasicProfile(userId, {
       name: dto.name,
       email: dto.email,
+      phone: dto.phone,
       gender: dto.gender,
       dob: dto.dob,
     });
