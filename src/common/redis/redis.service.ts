@@ -142,6 +142,29 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  /**
+   * Atomically increments a counter and sets its TTL on the first hit in a
+   * single Redis round-trip (eliminates extra EXPIRE round-trips & leak windows).
+   */
+  async incrWithExpire(key: string, ttlSeconds: number): Promise<number> {
+    try {
+      if (!this.isReady()) return 0;
+      const result = await this.client.eval(
+        `local current = redis.call('INCR', KEYS[1])
+if current == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return current`,
+        1,
+        key,
+        String(ttlSeconds),
+      );
+      return Number(result) || 0;
+    } catch {
+      return 0;
+    }
+  }
+
   async expire(key: string, ttlSeconds: number): Promise<void> {
     try {
       if (!this.isReady()) return;

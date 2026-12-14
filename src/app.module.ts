@@ -1,4 +1,5 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { ConfigModule } from '@nestjs/config';
@@ -115,6 +116,10 @@ import { VaultModule as AdminVaultModule } from './modules/admin/vault/vault.mod
     AppService,
     AuditService,
     OtpCacheService,
+    {
+      provide: APP_GUARD,
+      useClass: AppThrottlerGuard,
+    },
     {
       provide: ThrottlerGuard,
       useClass: AppThrottlerGuard,

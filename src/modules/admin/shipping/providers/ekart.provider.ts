@@ -77,6 +77,7 @@ export class EkartProvider implements ShippingProvider {
 
   private cachedToken: string | null = null;
   private tokenExpiresAt = 0;
+  private authTokenPromise: Promise<string> | null = null;
 
   constructor(private readonly configService: ConfigService) {}
 
@@ -129,6 +130,22 @@ export class EkartProvider implements ShippingProvider {
   }
 
   async getAuthToken(): Promise<string> {
+    if (this.cachedToken && Date.now() < this.tokenExpiresAt) {
+      return this.cachedToken;
+    }
+
+    if (this.authTokenPromise) {
+      return this.authTokenPromise;
+    }
+
+    this.authTokenPromise = this.fetchNewAuthToken().finally(() => {
+      this.authTokenPromise = null;
+    });
+
+    return this.authTokenPromise;
+  }
+
+  private async fetchNewAuthToken(): Promise<string> {
     if (this.cachedToken && Date.now() < this.tokenExpiresAt) {
       return this.cachedToken;
     }

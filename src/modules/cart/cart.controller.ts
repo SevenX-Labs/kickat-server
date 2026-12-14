@@ -8,9 +8,8 @@ import {
   Param,
   Post,
   Put,
-  UseGuards,
 } from '@nestjs/common';
-import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { CartService } from './cart.service';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
@@ -22,7 +21,6 @@ import { GuestSessionIdParamDto } from './dto/guest-session-id-param.dto';
 import { Auth, CurrentUser } from '../../common';
 
 @Controller('cart')
-@UseGuards(ThrottlerGuard)
 export class CartController {
   constructor(private readonly cartService: CartService) {}
 

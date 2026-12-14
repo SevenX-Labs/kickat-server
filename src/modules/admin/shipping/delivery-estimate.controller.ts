@@ -1,10 +1,9 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
-import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
+import { Controller, Get, Query } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { DeliveryEstimateService } from './delivery-estimate.service';
 import { DeliveryEstimateQueryDto } from './dto/delivery-estimate.dto';
 
 @Controller('shipping')
-@UseGuards(ThrottlerGuard)
 export class DeliveryEstimateController {
   constructor(
     private readonly deliveryEstimateService: DeliveryEstimateService,

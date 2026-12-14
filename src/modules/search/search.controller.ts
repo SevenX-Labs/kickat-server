@@ -8,7 +8,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { SearchService } from './search.service';
 import { SearchQueryDto } from './dto/search-query.dto';
 import { SearchSuggestionsQueryDto } from './dto/search-suggestions-query.dto';
@@ -17,7 +17,6 @@ import { QueryIdParamDto } from './dto/query-id-param.dto';
 import { Auth, CurrentUser, OptionalJwtAuthGuard } from '../../common';
 
 @Controller('search')
-@UseGuards(ThrottlerGuard)
 export class SearchController {
   constructor(private readonly searchService: SearchService) {}
 

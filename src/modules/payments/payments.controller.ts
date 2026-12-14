@@ -9,10 +9,9 @@ import {
   Post,
   Req,
   RawBodyRequest,
-  UseGuards,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import { ThrottlerGuard, Throttle, SkipThrottle } from '@nestjs/throttler';
+import { Throttle, SkipThrottle } from '@nestjs/throttler';
 import { PaymentsService } from './payments.service';
 import { Auth, CurrentUser } from '../../common';
 import { CreatePaymentOrderDto } from './dto/create-payment-order.dto';
@@ -21,7 +20,6 @@ import { RetryPaymentDto } from './dto/retry-payment.dto';
 import { ConfirmCodDto } from './dto/confirm-cod.dto';
 
 @Controller('payments')
-@UseGuards(ThrottlerGuard)
 export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 

@@ -19,24 +19,32 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
       : `kickat:throttle:${key}`;
     const blockKey = `${storageKey}:blocked`;
 
-    // Check if blocked
-    const blockedUntil = await this.redis.get<number>(blockKey);
-    if (blockedUntil && Date.now() < blockedUntil) {
-      const timeToBlockExpire = Math.max(0, Math.ceil((blockedUntil - Date.now()) / 1000));
-      return {
-        totalHits: limit + 1,
-        timeToExpire: timeToBlockExpire,
-        isBlocked: true,
-        timeToBlockExpire,
-      };
+    // Skip the block-key lookup unless this throttler explicitly configures blockDuration.
+    if (blockDuration > 0) {
+      const blockedUntil = await this.redis.get<number>(blockKey);
+      if (blockedUntil && Date.now() < blockedUntil) {
+        const timeToBlockExpire = Math.max(
+          0,
+          Math.ceil((blockedUntil - Date.now()) / 1000),
+        );
+        return {
+          totalHits: limit + 1,
+          timeToExpire: timeToBlockExpire,
+          isBlocked: true,
+          timeToBlockExpire,
+        };
+      }
     }
 
-    const totalHits = await this.redis.incr(storageKey);
-
-    // Set TTL on first hit
-    if (totalHits === 1) {
-      const ttlSeconds = Math.max(1, Math.ceil(ttl / 1000));
-      await this.redis.expire(storageKey, ttlSeconds);
+    const ttlSeconds = Math.max(1, Math.ceil(ttl / 1000));
+    let totalHits: number;
+    if (typeof this.redis.incrWithExpire === 'function') {
+      totalHits = await this.redis.incrWithExpire(storageKey, ttlSeconds);
+    } else {
+      totalHits = await this.redis.incr(storageKey);
+      if (totalHits === 1) {
+        await this.redis.expire(storageKey, ttlSeconds);
+      }
     }
 
     const isBlocked = totalHits > limit;

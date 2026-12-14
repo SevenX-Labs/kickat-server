@@ -182,6 +182,16 @@ export class AppThrottlerGuard extends ThrottlerGuard {
       return true;
     }
 
+    // Health checks and readiness probes should never be throttled or hit Redis
+    if (
+      path === '/' ||
+      path.includes('/health') ||
+      path.includes('/ready') ||
+      path.includes('/metrics')
+    ) {
+      return true;
+    }
+
     // Admin panel routes should never be throttled by customer rate limits
     if (path.includes('/admin/') || className.includes('admin')) {
       return true;

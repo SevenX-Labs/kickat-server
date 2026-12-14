@@ -10,9 +10,8 @@ import {
   Post,
   Query,
   Res,
-  UseGuards,
 } from '@nestjs/common';
-import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { OrdersService } from './orders.service';
 import { Auth, CurrentUser } from '../../common';
 import { GetOrdersQueryDto } from './dto/get-orders-query.dto';
@@ -23,7 +22,6 @@ import { OrderAgainQueryDto } from './dto/order-again-query.dto';
 
 @Auth()
 @Controller('orders')
-@UseGuards(ThrottlerGuard)
 // 60 mutations / min / user. GET requests are widened to 240 / min / user by
 // AppThrottlerGuard, since the order list, detail, timeline and tracking views
 // fan out into several reads per render.

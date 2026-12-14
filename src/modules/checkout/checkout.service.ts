@@ -29,6 +29,11 @@ import {
 @Injectable()
 export class CheckoutService {
   private readonly logger = new Logger(CheckoutService.name);
+  private readonly serviceabilityCacheTtlSeconds = 900;
+  private readonly inFlightServiceability = new Map<
+    string,
+    Promise<{ isServiceable: boolean; codAvailable: boolean }>
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -292,6 +297,95 @@ export class CheckoutService {
   /**
    * Helper to check destination PIN serviceability and payment eligibility with the active shipping provider
    */
+  private formatServiceabilityResult(
+    outcome: { isServiceable: boolean; codAvailable: boolean },
+    isCod: boolean,
+  ): {
+    serviceable: boolean;
+    codAvailable: boolean;
+    prepaidAvailable: boolean;
+    message?: string;
+  } {
+    if (!outcome.isServiceable) {
+      return {
+        serviceable: false,
+        codAvailable: false,
+        prepaidAvailable: false,
+        message: 'Delivery is currently unavailable for this pincode.',
+      };
+    }
+
+    return {
+      serviceable: true,
+      codAvailable: outcome.codAvailable,
+      prepaidAvailable: true,
+      message:
+        isCod && !outcome.codAvailable
+          ? 'Cash on Delivery is unavailable for this delivery pincode'
+          : undefined,
+    };
+  }
+
+  private async resolveProviderServiceability(
+    provider: any,
+    pickupPostcode: string,
+    pincode: string,
+    weightKg: number,
+  ): Promise<{ isServiceable: boolean; codAvailable: boolean }> {
+    const normalizedWeight = Number(weightKg || 0.5);
+    const cacheKey = CacheKeys.shippingServiceability(
+      `checkout:${pickupPostcode}:${pincode}:${normalizedWeight.toFixed(2)}`,
+    );
+
+    if (typeof this.redis?.get === 'function') {
+      try {
+        const cached = await this.redis.get<{
+          isServiceable: boolean;
+          codAvailable: boolean;
+        }>(cacheKey);
+        if (cached && typeof cached.isServiceable === 'boolean') {
+          return cached;
+        }
+      } catch {
+        // Fall through to live provider lookup if Redis read fails
+      }
+    }
+
+    const existingPromise = this.inFlightServiceability.get(cacheKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const lookupPromise = (async () => {
+      const check = await provider.checkServiceability({
+        pickupPostcode,
+        deliveryPostcode: pincode,
+        weight: normalizedWeight,
+        cod: true,
+      });
+
+      const normalized = {
+        isServiceable: Boolean(check?.isServiceable),
+        codAvailable: Boolean(check?.codAvailable),
+      };
+
+      if (check && typeof this.redis?.set === 'function') {
+        try {
+          await this.redis.set(cacheKey, normalized, this.serviceabilityCacheTtlSeconds);
+        } catch {
+          // Non-fatal: cache write failure should not fail checkout
+        }
+      }
+
+      return normalized;
+    })().finally(() => {
+      this.inFlightServiceability.delete(cacheKey);
+    });
+
+    this.inFlightServiceability.set(cacheKey, lookupPromise);
+    return lookupPromise;
+  }
+
   private async checkShippingServiceability(
     pincode: string,
     isCod: boolean,
@@ -327,33 +421,13 @@ export class CheckoutService {
       const pickupPostcode =
         (this.configService?.get<string>('EKART_PICKUP_PINCODE', '') || '').trim() || '721643';
 
-      const check = await provider.checkServiceability({
+      const outcome = await this.resolveProviderServiceability(
+        provider,
         pickupPostcode,
-        deliveryPostcode: pincode,
-        weight: weightKg || 0.5,
-        cod: isCod,
-      });
-
-      if (!check || !check.isServiceable) {
-        return {
-          serviceable: false,
-          codAvailable: false,
-          prepaidAvailable: false,
-          message: 'Delivery is currently unavailable for this pincode.',
-        };
-      }
-
-      let message: string | undefined;
-      if (isCod && !check.codAvailable) {
-        message = 'Cash on Delivery is unavailable for this delivery pincode';
-      }
-
-      return {
-        serviceable: true,
-        codAvailable: Boolean(check.codAvailable),
-        prepaidAvailable: true,
-        message,
-      };
+        pincode,
+        weightKg,
+      );
+      return this.formatServiceabilityResult(outcome, isCod);
     } catch (err: any) {
       this.logger.error(
         `Failed to verify shipping serviceability for pincode ${pincode}: ${err?.message || err}`,
@@ -400,13 +474,16 @@ export class CheckoutService {
       };
     }
 
-    // Fetch user cart to calculate authoritative subtotal for free delivery threshold
-    const cartItems = await this.prisma.cartItem.findMany({
-      where: { userId },
-      include: { product: true, variant: true },
-    });
+    // Run cart lookup, VIP tier check, and live serviceability check in parallel
+    const [cartItems, isVip, check] = await Promise.all([
+      this.prisma.cartItem.findMany({
+        where: { userId },
+        include: { product: true, variant: true },
+      }),
+      this.isCustomerVip(userId),
+      this.checkShippingServiceability(pincode, false),
+    ]);
 
-    const isVip = await this.isCustomerVip(userId);
     let cartSubtotal = 0;
     for (const item of cartItems) {
       const price = resolveEffectiveUnitPrice(
@@ -417,9 +494,6 @@ export class CheckoutService {
     }
 
     const deliveryFee = await this.computeDeliveryFee(cartSubtotal);
-
-    // Live provider serviceability check
-    const check = await this.checkShippingServiceability(pincode, false);
     if (!check.serviceable && !check.prepaidAvailable && !check.codAvailable) {
       return {
         success: true,
@@ -453,7 +527,10 @@ export class CheckoutService {
       throw new BadRequestException('pincode must be exactly 6 digits');
     }
 
-    const paymentSettings = await this.settingsService.getPaymentSettingsRaw();
+    const [paymentSettings, shippingCheck] = await Promise.all([
+      this.settingsService.getPaymentSettingsRaw(),
+      this.checkShippingServiceability(pincode, true),
+    ]);
 
     let codEnabled = Boolean(paymentSettings.cod?.enabled ?? true);
     const upiEnabled = Boolean(paymentSettings.upi?.enabled ?? true);
@@ -463,13 +540,9 @@ export class CheckoutService {
 
     let codReason = codEnabled ? undefined : 'COD payment method is currently disabled';
 
-    // Live PIN-aware shipping serviceability check for COD
-    if (codEnabled) {
-      const shippingCheck = await this.checkShippingServiceability(pincode, true);
-      if (!shippingCheck.codAvailable) {
-        codEnabled = false;
-        codReason = 'Cash on Delivery is unavailable for this delivery pincode';
-      }
+    if (codEnabled && !shippingCheck.codAvailable) {
+      codEnabled = false;
+      codReason = 'Cash on Delivery is unavailable for this delivery pincode';
     }
 
     return {

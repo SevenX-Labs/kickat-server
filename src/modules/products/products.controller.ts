@@ -1,5 +1,5 @@
 import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
-import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser, OptionalJwtAuthGuard } from '../../common';
 import { ProductsService } from './products.service';
 import { ProductsQueryDto } from './dto/products-query.dto';
@@ -8,7 +8,6 @@ import { ProductRelatedQueryDto } from './dto/product-related-query.dto';
 import { ProductReviewsQueryDto } from './dto/product-reviews-query.dto';
 
 @Controller('products')
-@UseGuards(ThrottlerGuard)
 export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 

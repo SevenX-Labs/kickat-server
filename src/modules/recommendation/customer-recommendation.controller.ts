@@ -6,9 +6,8 @@ import {
   HttpStatus,
   Post,
   Query,
-  UseGuards,
 } from '@nestjs/common';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { Auth, CurrentUser } from '../../common';
 import { CustomerActivityService } from './customer-activity.service';
 import { RecentlyViewedService } from './recently-viewed.service';
@@ -28,7 +27,6 @@ import { RecordViewDto } from './dto/record-view.dto';
  */
 @Auth()
 @Controller('customer')
-@UseGuards(ThrottlerGuard)
 export class CustomerRecommendationController {
   constructor(
     private readonly recommendationService: RecommendationService,

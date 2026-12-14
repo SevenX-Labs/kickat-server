@@ -8,16 +8,14 @@ import {
   Patch,
   Post,
   Query,
-  UseGuards,
 } from "@nestjs/common";
-import { ThrottlerGuard, Throttle, SkipThrottle } from "@nestjs/throttler";
+import { Throttle, SkipThrottle } from "@nestjs/throttler";
 import { ReviewsService } from "./reviews.service";
 import { Auth, CurrentUser } from "../../common";
 import { CreateReviewDto } from "./dto/create-review.dto";
 import { GetReviewsQueryDto } from "./dto/get-reviews-query.dto";
 
 @Controller("reviews")
-@UseGuards(ThrottlerGuard)
 export class ReviewsController {
   constructor(private readonly reviewsService: ReviewsService) {}
 

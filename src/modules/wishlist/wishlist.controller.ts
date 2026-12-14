@@ -8,9 +8,8 @@ import {
   Param,
   Post,
   Query,
-  UseGuards,
 } from "@nestjs/common";
-import { ThrottlerGuard, Throttle } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { WishlistService } from "./wishlist.service";
 import { WishlistQueryDto } from "./dto/wishlist-query.dto";
 import { AddToWishlistDto } from "./dto/add-to-wishlist.dto";
@@ -20,7 +19,6 @@ import { Auth, CurrentUser } from "../../common";
 
 @Auth()
 @Controller("wishlist")
-@UseGuards(ThrottlerGuard)
 export class WishlistController {
   constructor(private readonly wishlistService: WishlistService) {}
 

@@ -7,9 +7,8 @@ import {
   HttpStatus,
   Post,
   Query,
-  UseGuards,
 } from '@nestjs/common';
-import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { CheckoutService } from './checkout.service';
 import { ValidateAddressDto } from './dto/validate-address.dto';
 import { PaymentMethodsQueryDto } from './dto/payment-methods-query.dto';
@@ -18,7 +17,6 @@ import { Auth, CurrentUser } from '../../common';
 
 @Auth()
 @Controller('checkout')
-@UseGuards(ThrottlerGuard)
 @Throttle({ checkout: { limit: 20, ttl: 60000 } })
 export class CheckoutController {
   constructor(private readonly checkoutService: CheckoutService) {}

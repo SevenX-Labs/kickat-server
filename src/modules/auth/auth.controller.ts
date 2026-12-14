@@ -10,10 +10,9 @@ import {
   HttpStatus,
   BadRequestException,
   NotFoundException,
-  UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ThrottlerGuard, Throttle, SkipThrottle } from '@nestjs/throttler';
+import { Throttle, SkipThrottle } from '@nestjs/throttler';
 import * as fs from 'fs';
 import * as path from 'path';
 import { AuthService } from './auth.service';
@@ -26,7 +25,6 @@ import { LogoutAllDto } from './dto/logout-all.dto';
 import { Auth, CurrentUser } from '../../common';
 
 @Controller('auth')
-@UseGuards(ThrottlerGuard)
 export class AuthController {
   constructor(
     private readonly authService: AuthService,

@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { APP_GUARD } from '@nestjs/core';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -86,6 +87,7 @@ describe('OTP Security & Rate Limiting Integration Suite', () => {
       providers: [
         AuthService,
         OtpCacheService,
+        { provide: APP_GUARD, useClass: ThrottlerGuard },
         { provide: PrismaService, useValue: prismaMock },
         { provide: EmailService, useValue: emailServiceMock },
         { provide: JwtService, useValue: jwtMock },

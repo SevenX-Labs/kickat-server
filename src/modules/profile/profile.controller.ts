@@ -9,9 +9,8 @@ import {
   Patch,
   Post,
   Put,
-  UseGuards,
 } from '@nestjs/common';
-import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { ProfileService } from './profile.service';
 import { CreateProfileDto } from './dto/create-profile.dto';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
@@ -24,7 +23,6 @@ import { CreatePaymentMethodDto } from './dto/create-payment-method.dto';
 import { Auth, CurrentUser } from '../../common';
 
 @Controller('profile')
-@UseGuards(ThrottlerGuard)
 export class ProfileController {
   constructor(private readonly profileService: ProfileService) {}
 

@@ -1,5 +1,5 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, UseGuards } from '@nestjs/common';
-import { ThrottlerGuard, Throttle, SkipThrottle } from '@nestjs/throttler';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { Throttle, SkipThrottle } from '@nestjs/throttler';
 import { Auth, CurrentUser } from '../../common';
 import { ProfileService } from '../profile/profile.service';
 import { UsersService } from './users.service';
@@ -14,7 +14,6 @@ import {
 
 @Auth()
 @Controller('users')
-@UseGuards(ThrottlerGuard)
 export class UsersController {
   constructor(
     private readonly profileService: ProfileService,
