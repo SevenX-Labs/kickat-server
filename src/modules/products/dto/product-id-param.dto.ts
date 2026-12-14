@@ -1,6 +1,10 @@
-import { IsUUID } from 'class-validator';
+import { IsNotEmpty, IsString, Matches } from 'class-validator';
 
 export class ProductIdParamDto {
-  @IsUUID('4', { message: 'id must be a valid UUID v4' })
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^[a-zA-Z0-9._-]+$/, {
+    message: 'id must be a valid UUID v4 or product slug',
+  })
   id: string;
 }

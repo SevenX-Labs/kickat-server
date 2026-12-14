@@ -15,12 +15,21 @@ import {
   ReviewSortEnum,
 } from './dto/product-reviews-query.dto';
 
+const UUID_V4_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 @Injectable()
 export class ProductsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
   ) {}
+
+  private buildProductLookupWhere(idOrSlug: string) {
+    return UUID_V4_REGEX.test(idOrSlug)
+      ? { id: idOrSlug, deletedAt: null }
+      : { slug: idOrSlug, deletedAt: null };
+  }
 
   /**
    * GET /products
@@ -103,15 +112,8 @@ export class ProductsService {
       };
     }
 
-    const isUuid =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-        idOrSlug,
-      );
-
     const product = await this.prisma.product.findFirst({
-      where: isUuid
-        ? { id: idOrSlug, deletedAt: null }
-        : { slug: idOrSlug, deletedAt: null },
+      where: this.buildProductLookupWhere(idOrSlug),
       include: {
         category: true,
         variants: true,
@@ -141,9 +143,9 @@ export class ProductsService {
   /**
    * GET /products/:id/variants
    */
-  async getProductVariants(id: string, isVip: boolean = false) {
-    const product = await this.prisma.product.findUnique({
-      where: { id },
+  async getProductVariants(idOrSlug: string, isVip: boolean = false) {
+    const product = await this.prisma.product.findFirst({
+      where: this.buildProductLookupWhere(idOrSlug),
       select: { id: true },
     });
 
@@ -152,12 +154,12 @@ export class ProductsService {
     }
 
     const variants = await this.prisma.productVariant.findMany({
-      where: { productId: id },
+      where: { productId: product.id },
     });
 
     return {
       success: true,
-      productId: id,
+      productId: product.id,
       variants: isVip
         ? variants
         : variants.map((v: any) => {
@@ -171,9 +173,9 @@ export class ProductsService {
   /**
    * GET /products/:id/media
    */
-  async getProductMedia(id: string) {
-    const product = await this.prisma.product.findUnique({
-      where: { id },
+  async getProductMedia(idOrSlug: string) {
+    const product = await this.prisma.product.findFirst({
+      where: this.buildProductLookupWhere(idOrSlug),
       select: { id: true },
     });
 
@@ -182,13 +184,13 @@ export class ProductsService {
     }
 
     const media = await this.prisma.productMedia.findMany({
-      where: { productId: id },
+      where: { productId: product.id },
       orderBy: { order: 'asc' },
     });
 
     return {
       success: true,
-      productId: id,
+      productId: product.id,
       media,
     };
   }
@@ -196,9 +198,9 @@ export class ProductsService {
   /**
    * GET /products/:id/images
    */
-  async getProductImages(id: string) {
-    const product = await this.prisma.product.findUnique({
-      where: { id },
+  async getProductImages(idOrSlug: string) {
+    const product = await this.prisma.product.findFirst({
+      where: this.buildProductLookupWhere(idOrSlug),
       select: { id: true, imageUrl: true, images: true },
     });
 
@@ -207,13 +209,13 @@ export class ProductsService {
     }
 
     const mediaImages = await this.prisma.productMedia.findMany({
-      where: { productId: id, type: 'IMAGE' },
+      where: { productId: product.id, type: 'IMAGE' },
       orderBy: { order: 'asc' },
     });
 
     return {
       success: true,
-      productId: id,
+      productId: product.id,
       mainImage: product.imageUrl,
       galleryImages: product.images,
       mediaImages,
@@ -223,9 +225,9 @@ export class ProductsService {
   /**
    * GET /products/:id/videos
    */
-  async getProductVideos(id: string) {
-    const product = await this.prisma.product.findUnique({
-      where: { id },
+  async getProductVideos(idOrSlug: string) {
+    const product = await this.prisma.product.findFirst({
+      where: this.buildProductLookupWhere(idOrSlug),
       select: { id: true },
     });
 
@@ -234,13 +236,13 @@ export class ProductsService {
     }
 
     const videos = await this.prisma.productMedia.findMany({
-      where: { productId: id, type: 'VIDEO' },
+      where: { productId: product.id, type: 'VIDEO' },
       orderBy: { order: 'asc' },
     });
 
     return {
       success: true,
-      productId: id,
+      productId: product.id,
       videos,
     };
   }
@@ -249,12 +251,12 @@ export class ProductsService {
    * GET /products/:id/related
    */
   async getRelatedProducts(
-    id: string,
+    idOrSlug: string,
     limit: number = 10,
     isVip: boolean = false,
   ) {
-    const target = await this.prisma.product.findUnique({
-      where: { id },
+    const target = await this.prisma.product.findFirst({
+      where: this.buildProductLookupWhere(idOrSlug),
     });
 
     if (!target) {
@@ -263,6 +265,7 @@ export class ProductsService {
 
     const related = await this.prisma.product.findMany({
       where: {
+        deletedAt: null,
         NOT: { id: target.id },
         OR: [
           { categoryId: target.categoryId },
@@ -275,7 +278,7 @@ export class ProductsService {
 
     return {
       success: true,
-      productId: id,
+      productId: target.id,
       relatedProducts: sanitizeProductsForCustomer(related, isVip),
     };
   }
@@ -283,9 +286,9 @@ export class ProductsService {
   /**
    * GET /products/:id/reviews
    */
-  async getProductReviews(id: string, query: ProductReviewsQueryDto) {
-    const product = await this.prisma.product.findUnique({
-      where: { id },
+  async getProductReviews(idOrSlug: string, query: ProductReviewsQueryDto) {
+    const product = await this.prisma.product.findFirst({
+      where: this.buildProductLookupWhere(idOrSlug),
       select: { id: true, rating: true, reviewsCount: true },
     });
 
@@ -298,7 +301,7 @@ export class ProductsService {
     const skip = (page - 1) * limit;
 
     const whereCondition: any = {
-      productId: id,
+      productId: product.id,
       ...(query.rating ? { rating: query.rating } : {}),
       ...(query.verifiedOnly ? { isVerifiedPurchase: true } : {}),
       ...(query.hasPhotos ? { photos: { isEmpty: false } } : {}),
@@ -325,7 +328,7 @@ export class ProductsService {
 
     return {
       success: true,
-      productId: id,
+      productId: product.id,
       summary: {
         averageRating: product.rating,
         totalReviews: product.reviewsCount,
