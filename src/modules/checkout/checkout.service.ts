@@ -579,7 +579,14 @@ export class CheckoutService {
       );
     }
 
-    const paymentSettings = await this.settingsService.getPaymentSettingsRaw();
+    const isOnlinePayment =
+      dto.paymentMethod !== CheckoutPaymentMethodEnum.COD;
+
+    // Fetch payment settings and idempotency record in parallel
+    const [paymentSettings, existingOrder] = await Promise.all([
+      this.settingsService.getPaymentSettingsRaw(),
+      this.prisma.order.findUnique({ where: { idempotencyKey } }),
+    ]);
 
     // Check payment method enablement
     if (dto.paymentMethod === CheckoutPaymentMethodEnum.COD && !paymentSettings.cod?.enabled) {
@@ -591,14 +598,6 @@ export class CheckoutService {
     if (dto.paymentMethod === CheckoutPaymentMethodEnum.CARD && !paymentSettings.card?.enabled) {
       throw new UnprocessableEntityException('Card payment method is currently disabled');
     }
-
-    // Persistent database idempotency check
-    const existingOrder = await this.prisma.order.findUnique({
-      where: { idempotencyKey },
-    });
-
-    const isOnlinePayment =
-      dto.paymentMethod !== CheckoutPaymentMethodEnum.COD;
 
     if (existingOrder) {
       if (existingOrder.userId !== userId) {
@@ -627,65 +626,47 @@ export class CheckoutService {
       };
     }
 
-    // Check stock reservation
-    let reservation = await this.prisma.stockReservation.findFirst({
-      where: {
-        userId,
-        isFulfilled: false,
-        expiresAt: { gt: new Date() },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    if (!reservation) {
-      // Auto-provision a 10-minute stock reservation if missing/expired
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-      reservation = await this.prisma.stockReservation.create({
-        data: {
-          userId,
-          expiresAt,
-        },
-      });
-    }
-
     const isDirectBuyNow = !!dto.buyNowItem;
-    let cartItems: Array<{
-      productId: string;
-      variantId?: string | null;
-      quantity: number;
-      product: any;
-      variant: any;
-    }> = [];
 
-    if (isDirectBuyNow && dto.buyNowItem) {
-      const product = await this.prisma.product.findUnique({
-        where: { id: dto.buyNowItem.productId },
-      });
-      if (!product || product.deletedAt !== null || product.status !== "ACTIVE") {
-        throw new ConflictException(`Product ${product?.name || "selected"} is no longer available`);
-      }
-      let variant: any = null;
-      if (dto.buyNowItem.variantId) {
-        variant = await this.prisma.productVariant.findUnique({
-          where: { id: dto.buyNowItem.variantId },
-        });
-        if (!variant || variant.productId !== product.id) {
+    const loadCartOrBuyNowItems = async (): Promise<
+      Array<{
+        productId: string;
+        variantId?: string | null;
+        quantity: number;
+        product: any;
+        variant: any;
+      }>
+    > => {
+      if (isDirectBuyNow && dto.buyNowItem) {
+        const [product, variant] = await Promise.all([
+          this.prisma.product.findUnique({
+            where: { id: dto.buyNowItem.productId },
+          }),
+          dto.buyNowItem.variantId
+            ? this.prisma.productVariant.findUnique({
+                where: { id: dto.buyNowItem.variantId },
+              })
+            : Promise.resolve(null),
+        ]);
+        if (!product || product.deletedAt !== null || product.status !== 'ACTIVE') {
+          throw new ConflictException(`Product ${product?.name || 'selected'} is no longer available`);
+        }
+        if (dto.buyNowItem.variantId && (!variant || variant.productId !== product.id)) {
           throw new ConflictException(`Selected variant does not belong to product ${product.name}`);
         }
+        return [
+          {
+            productId: product.id,
+            variantId: dto.buyNowItem.variantId || null,
+            quantity: dto.buyNowItem.quantity,
+            product,
+            variant,
+          },
+        ];
       }
-      cartItems = [
-        {
-          productId: product.id,
-          variantId: dto.buyNowItem.variantId || null,
-          quantity: dto.buyNowItem.quantity,
-          product,
-          variant,
-        },
-      ];
-    } else {
+
       // Sync Redis cart → DB before reading, so DB has the latest state
       await this.cartService.syncCartToDb(userId);
-
       const fetchedItems = await this.prisma.cartItem.findMany({
         where: { userId },
         include: { product: true, variant: true },
@@ -693,17 +674,38 @@ export class CheckoutService {
       if (fetchedItems.length === 0) {
         throw new ConflictException('Cart is empty or changed');
       }
-      cartItems = fetchedItems;
-    }
+      return fetchedItems;
+    };
 
-    // Address check
-    const address = await this.prisma.address.findFirst({
-      where: { id: dto.addressId, userId },
-    });
+    // Fetch stock reservation, order items, delivery address, and VIP tier in parallel
+    const [existingReservation, cartItems, address, isVip] = await Promise.all([
+      this.prisma.stockReservation.findFirst({
+        where: {
+          userId,
+          isFulfilled: false,
+          expiresAt: { gt: new Date() },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      loadCartOrBuyNowItems(),
+      this.prisma.address.findFirst({
+        where: { id: dto.addressId, userId },
+      }),
+      this.isCustomerVip(userId),
+    ]);
 
     if (!address) {
       throw new NotFoundException('Address not found');
     }
+
+    const reservation =
+      existingReservation ||
+      (await this.prisma.stockReservation.create({
+        data: {
+          userId,
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+      }));
 
     // Payment method payload validation (optional gateway details)
     if (dto.paymentMethod === CheckoutPaymentMethodEnum.UPI && !dto.upiId) {
@@ -712,7 +714,6 @@ export class CheckoutService {
     }
 
     // Revalidate products and variants & calculate subtotal
-    const isVip = await this.isCustomerVip(userId);
     let subtotal = 0;
     const orderItemDataList: any[] = [];
 
@@ -748,50 +749,57 @@ export class CheckoutService {
       });
     }
 
-    // Pre-order shipping weight validation
-    if (this.shippingService && typeof this.shippingService.calculateOrderWeight === 'function') {
-      const orderWeight = await this.shippingService.calculateOrderWeight(
-        cartItems.map((item) => ({
-          productId: item.productId,
-          variantId: item.variantId,
-          quantity: item.quantity,
-          productName: item.product.name,
-          variantName: item.variant?.name,
-        })),
-      );
-
-      if (typeof orderWeight !== 'number' || isNaN(orderWeight) || orderWeight <= 0) {
-        throw new BadRequestException(
-          'Unable to determine valid shipping weight for order items. Please contact support.',
-        );
-      }
+    const destinationPincode = address.pincode ? String(address.pincode).trim() : null;
+    if (
+      destinationPincode &&
+      (!/^\d{6}$/.test(destinationPincode) || destinationPincode.startsWith('0'))
+    ) {
+      throw new BadRequestException('Destination pincode is invalid or unserviceable');
     }
 
-    // Pre-order destination serviceability & payment method validation
-    const destinationPincode = address.pincode ? String(address.pincode).trim() : null;
-    if (destinationPincode) {
-      if (!/^\d{6}$/.test(destinationPincode) || destinationPincode.startsWith('0')) {
-        throw new BadRequestException('Destination pincode is invalid or unserviceable');
-      }
+    const shouldValidateWeight = Boolean(
+      this.shippingService && typeof this.shippingService.calculateOrderWeight === 'function',
+    );
 
-      const shippingCheck = await this.checkShippingServiceability(
-        destinationPincode,
-        !isOnlinePayment,
+    // Run weight validation, destination serviceability, and live fee calculation in parallel
+    const [orderWeight, shippingCheck, fees] = await Promise.all([
+      shouldValidateWeight
+        ? this.shippingService!.calculateOrderWeight(
+            cartItems.map((item) => ({
+              productId: item.productId,
+              variantId: item.variantId,
+              quantity: item.quantity,
+              productName: item.product.name,
+              variantName: item.variant?.name,
+            })),
+          )
+        : Promise.resolve(null),
+      destinationPincode
+        ? this.checkShippingServiceability(destinationPincode, !isOnlinePayment)
+        : Promise.resolve(null),
+      this.computeFees(subtotal, dto.applyExtraFee ?? false, dto.paymentMethod),
+    ]);
+
+    if (
+      shouldValidateWeight &&
+      (typeof orderWeight !== 'number' || isNaN(orderWeight) || orderWeight <= 0)
+    ) {
+      throw new BadRequestException(
+        'Unable to determine valid shipping weight for order items. Please contact support.',
       );
+    }
 
+    if (shippingCheck) {
       if (!shippingCheck.serviceable) {
         throw new BadRequestException(
           shippingCheck.message || 'Delivery is currently unavailable for this destination address',
         );
       }
-
       if (!isOnlinePayment && !shippingCheck.codAvailable) {
         throw new BadRequestException('Cash on Delivery is unavailable for this delivery pincode');
       }
     }
 
-    // Explicitly re-fetch live system settings at exact moment of order placement
-    const fees = await this.computeFees(subtotal, dto.applyExtraFee ?? false, dto.paymentMethod);
     const deliveryFee = fees.deliveryFee;
     const codFee = fees.codFee;
     const grandTotal = fees.grandTotal;
@@ -803,17 +811,15 @@ export class CheckoutService {
     }
     const orderNumber = `ORD-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-    // Acquire distributed locks for each product/variant in the cart
+    // Acquire distributed locks for all cart items in parallel
     const lockToken = randomUUID();
-    const acquiredLocks: string[] = [];
-    for (const item of cartItems) {
-      const lockKey = CacheKeys.stockLock(item.variantId || item.productId);
-      const acquired = await this.redis.setNX(lockKey, lockToken, 3000);
-      if (acquired) {
-        acquiredLocks.push(lockKey);
-      }
-      // If lock fails, proceed anyway — the DB transaction is the real guard
-    }
+    const lockKeys = cartItems.map((item) =>
+      CacheKeys.stockLock(item.variantId || item.productId),
+    );
+    const lockResults = await Promise.all(
+      lockKeys.map((lockKey) => this.redis.setNX(lockKey, lockToken, 3000)),
+    );
+    const acquiredLocks = lockKeys.filter((_, idx) => lockResults[idx]);
 
     try {
       // Execute atomic stock deduction, order creation, cart clearing, and reservation fulfillment in one transaction
@@ -994,8 +1000,16 @@ export class CheckoutService {
       });
 
       if (this.shippingService) {
+        // Dispatch courier shipment booking in the background so customer order
+        // confirmation is not stalled by external Ekart API latency or timeouts.
         try {
-          await this.shippingService.createShipmentForOrder(order.id);
+          void Promise.resolve(
+            this.shippingService.createShipmentForOrder(order.id),
+          ).catch((shippingErr: any) => {
+            this.logger.error(
+              `Automatic shipping workflow error for order ${order.orderNumber}: ${shippingErr?.message || shippingErr}`,
+            );
+          });
         } catch (shippingErr: any) {
           this.logger.error(
             `Automatic shipping workflow error for order ${order.orderNumber}: ${shippingErr?.message || shippingErr}`,
@@ -1043,9 +1057,11 @@ export class CheckoutService {
       }
       throw error;
     } finally {
-      // Release all acquired stock locks
-      for (const lockKey of acquiredLocks) {
-        await this.redis.releaseLock(lockKey, lockToken);
+      // Release all acquired stock locks in parallel
+      if (acquiredLocks.length > 0) {
+        await Promise.allSettled(
+          acquiredLocks.map((lockKey) => this.redis.releaseLock(lockKey, lockToken)),
+        );
       }
     }
   }

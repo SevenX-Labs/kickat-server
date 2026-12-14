@@ -293,7 +293,14 @@ export class PaymentsService {
     }
 
     try {
-      await this.shippingService.createShipmentForOrder(orderId);
+      // Dispatch shipment booking in the background so payment verification returns immediately
+      void Promise.resolve(
+        this.shippingService.createShipmentForOrder(orderId),
+      ).catch((shippingErr: any) => {
+        this.logger.error(
+          `Automatic shipping workflow error for order ${order.orderNumber}: ${shippingErr?.message || shippingErr}`,
+        );
+      });
       return true;
     } catch (shippingErr: any) {
       this.logger.error(
