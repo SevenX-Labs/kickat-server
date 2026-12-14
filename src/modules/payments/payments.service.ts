@@ -538,10 +538,6 @@ export class PaymentsService {
       throw new NotFoundException('Payment not found');
     }
 
-    if (payment.status === PaymentStatusEnum.COMPLETED) {
-      throw new ConflictException('Payment already verified');
-    }
-
     const isValidSignature = this.razorpayService.verifySignature({
       razorpayOrderId: dto.razorpayOrderId,
       razorpayPaymentId: dto.razorpayPaymentId,
@@ -549,14 +545,41 @@ export class PaymentsService {
     });
 
     if (!isValidSignature) {
-      await this.prisma.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: PaymentStatusEnum.FAILED,
-          failureReason: 'Signature verification failed',
-        },
-      });
+      if (payment.status !== PaymentStatusEnum.COMPLETED) {
+        await this.prisma.payment.update({
+          where: { id: payment.id },
+          data: {
+            status: PaymentStatusEnum.FAILED,
+            failureReason: 'Signature verification failed',
+          },
+        });
+      }
       throw new ConflictException('Signature verification failed');
+    }
+
+    // Webhook (payment.captured) often finishes a split-second before the browser
+    // callback arrives; return idempotent success when this same payment is
+    // already verified so checkout shows confirmation instead of an error.
+    if (payment.status === PaymentStatusEnum.COMPLETED) {
+      if (
+        payment.razorpayPaymentId &&
+        payment.razorpayPaymentId !== dto.razorpayPaymentId
+      ) {
+        throw new ConflictException('Payment already verified');
+      }
+
+      if (order.orderStatus === OrderStatusEnum.PENDING) {
+        await this.promoteOrderAfterPayment(dto.orderId);
+      }
+
+      return {
+        success: true,
+        message: 'Payment verified successfully',
+        paymentId: payment.id,
+        orderId: dto.orderId,
+        status: payment.status,
+        alreadyVerified: true,
+      };
     }
 
     // Mark the payment COMPLETED, then promote the order. Stock, cart clearing

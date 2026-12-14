@@ -224,6 +224,31 @@ describe('PaymentsService', () => {
       expect(res.status).toBe(PaymentStatusEnum.COMPLETED);
     });
 
+    it('should return idempotent success if webhook already marked payment COMPLETED for same paymentId', async () => {
+      prisma.order.findFirst.mockResolvedValue({
+        ...mockOrder,
+        orderStatus: 'PLACED',
+      });
+      prisma.payment.findFirst.mockResolvedValue({
+        id: mockPaymentId,
+        orderId: mockOrderId,
+        status: PaymentStatusEnum.COMPLETED,
+        razorpayOrderId: 'order_123',
+        razorpayPaymentId: 'pay_123',
+      });
+
+      const res = await service.verifyPayment(mockUserId, {
+        orderId: mockOrderId,
+        razorpayOrderId: 'order_123',
+        razorpayPaymentId: 'pay_123',
+        signature: 'valid_sig_123',
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.status).toBe(PaymentStatusEnum.COMPLETED);
+      expect(res.alreadyVerified).toBe(true);
+    });
+
     it('should throw ConflictException if signature is invalid', async () => {
       prisma.order.findFirst.mockResolvedValue(mockOrder);
       prisma.payment.findFirst.mockResolvedValue({
