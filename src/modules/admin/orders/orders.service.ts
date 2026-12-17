@@ -1313,7 +1313,7 @@ export class OrdersService {
     const order = await this.findOrderByIdOrNumber(id);
 
     let supportEmail = 'support@kickat.in';
-    let supportPhone = '+91 98765 43210';
+    let supportPhone = '+91 82500 76618';
     let gstNumber: string | null = null;
 
     try {

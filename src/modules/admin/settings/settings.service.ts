@@ -18,7 +18,7 @@ export const DEFAULT_MANUFACTURING_SETTINGS = {
   marketedBy: "",
   countryOfOrigin: "India",
   consumerCareEmail: "support@kickat.in",
-  consumerCarePhone: "+91 98765 43210",
+  consumerCarePhone: "+91 82500 76618",
   qualityStandard: "",
   cinNumber: "",
   shelfLife: "24 Months from PKD",
@@ -27,7 +27,7 @@ export const DEFAULT_MANUFACTURING_SETTINGS = {
 export const DEFAULT_GENERAL_SETTINGS = {
   storeName: "Kickat",
   supportEmail: "support@kickat.in",
-  supportPhone: "+91 98765 43210",
+  supportPhone: "+91 82500 76618",
   maintenanceMode: false,
   socialLinks: {
     instagram: "",
