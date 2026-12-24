@@ -17,6 +17,7 @@ import { EmailService } from '../../../common';
 import { Admin } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import { generateOtp } from '../../../common/utils/otp.util';
 import { Request } from 'express';
 
 import { AdminLoginDto } from './dto/admin-login.dto';
@@ -308,7 +309,7 @@ export class AuthService {
       );
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateOtp();
     const otpHash = this.hashOtp(otp);
     const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
 

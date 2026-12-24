@@ -804,6 +804,22 @@ export class CheckoutService {
     const codFee = fees.codFee;
     const grandTotal = fees.grandTotal;
 
+    if (!isOnlinePayment) {
+      // 0 is treated as "no limit".
+      const codMin = Number(paymentSettings.cod?.minOrderAmount ?? 0);
+      const codMax = Number(paymentSettings.cod?.maxOrderAmount ?? 0);
+      if (codMin > 0 && grandTotal < codMin) {
+        throw new UnprocessableEntityException(
+          `Cash on Delivery is available for orders of ₹${codMin} or more`,
+        );
+      }
+      if (codMax > 0 && grandTotal > codMax) {
+        throw new UnprocessableEntityException(
+          `Cash on Delivery is available for orders up to ₹${codMax}`,
+        );
+      }
+    }
+
     if (dto.expectedTotal !== undefined && Math.abs(grandTotal - dto.expectedTotal) > 1.0) {
       throw new ConflictException(
         "Cart total has changed due to updated fee settings. Please review your total before completing checkout."

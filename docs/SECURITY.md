@@ -23,14 +23,14 @@ NestJS Application Server (Express)
 - This ensures that:
   - Client IP addresses are accurately retrieved from `X-Forwarded-For` for Throttler rate limiting, brute-force mitigation, and audit trails.
   - `req.secure` and `X-Forwarded-Proto` accurately reflect client HTTPS connections.
-  - Secure cookies (`secure: true`, `sameSite: 'strict'`, `httpOnly: true`) are properly enforced.
+  - Secure cookies (`secure: true`, `sameSite: 'lax'`, `httpOnly: true`) are properly enforced.
 
 ---
 
 ## 2. CORS (Cross-Origin Resource Sharing)
 
 - **Environment-Aware Whitelisting**:
-  - In production (`NODE_ENV=production`), CORS is restricted strictly to domains defined in `ALLOWED_ORIGINS` or `CORS_ORIGINS` (comma-separated list, e.g. `https://kickat.co.in,https://admin.kickat.co.in`).
+  - In production (`NODE_ENV=production`), CORS is restricted to HTTPS `kickat.in` / `kickat.co.in` hosts plus the exact origins defined in `ALLOWED_ORIGINS` or `CORS_ORIGINS` (comma-separated list, e.g. `https://kickat.co.in,https://admin.kickat.co.in`).
   - In non-production/local environments, standard development origins (`http://localhost:3000`, `http://localhost:5173`, `http://127.0.0.1:3000`, etc.) are permitted.
   - Non-browser requests without `Origin` headers (e.g. mobile apps, backend microservices, curl) are permitted.
 - **Allowed Methods**: `GET, HEAD, PUT, PATCH, POST, DELETE, OPTIONS`

@@ -195,6 +195,7 @@ describe('AuthService', () => {
         familyId: string;
         isRevoked: boolean;
         expiresAt: Date;
+        createdAt: Date;
       }> = [
         {
           id: 'token-A-id',
@@ -203,8 +204,18 @@ describe('AuthService', () => {
           familyId,
           isRevoked: false,
           expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+          createdAt: new Date(Date.now() - 60_000),
         },
       ];
+
+      prismaMock.refreshToken.findFirst = jest.fn(async ({ where }: any) =>
+        dbTokensStore.find(
+          (t) =>
+            t.familyId === where.familyId &&
+            (where.isRevoked === undefined || t.isRevoked === where.isRevoked) &&
+            (!where.createdAt || t.createdAt > where.createdAt.gt),
+        ) || null,
+      );
 
       // Wire Prisma mock to real stateful store
       prismaMock.refreshToken.findUnique.mockImplementation(async ({ where }: any) => {
@@ -232,6 +243,7 @@ describe('AuthService', () => {
         const newRecord = {
           id: `token-${dbTokensStore.length + 1}-id`,
           isRevoked: false,
+          createdAt: new Date(),
           ...data,
         };
         dbTokensStore.push(newRecord);
@@ -253,14 +265,41 @@ describe('AuthService', () => {
       expect(tokenBRecord).toBeDefined();
       expect(tokenBRecord?.isRevoked).toBe(false);
 
-      // STEP 2: Replay Token A (token reuse attempt!)
+      // A replay moments after rotation is a second tab or an aborted reload, not theft
+      const graceResult = await service.refreshToken(tokenAString, mockRes);
+      expect(graceResult.success).toBe(true);
+      expect(tokenBRecord?.isRevoked).toBe(false);
+
+      // STEP 2: Replay Token A after the grace window (token reuse attempt!)
+      tokenBRecord!.createdAt = new Date(Date.now() - 11_000);
       await expect(service.refreshToken(tokenAString, mockRes)).rejects.toThrow(
         UnauthorizedException,
       );
 
       // STEP 3: EXPLICIT ASSERTION: Token B (the second-generation token) MUST ALSO BE REVOKED!
-      expect(tokenBRecord?.isRevoked).toBe(true);
+      expect(dbTokensStore.every((t) => t.isRevoked)).toBe(true);
       expect(mockRes.clearCookie).toHaveBeenCalledWith('refreshToken', expect.anything());
+    });
+  });
+
+  describe('refreshToken failures', () => {
+    it('keeps the cookie when the database is unavailable', async () => {
+      const mockRes: any = { cookie: jest.fn(), clearCookie: jest.fn() };
+      jwtMock.verify.mockReturnValue({ sub: 'user-1' });
+      prismaMock.refreshToken.findUnique.mockRejectedValue(new Error('db down'));
+
+      await expect(service.refreshToken('token', mockRes)).rejects.toThrow('db down');
+      expect(mockRes.clearCookie).not.toHaveBeenCalled();
+    });
+
+    it('clears the cookie when the token is invalid', async () => {
+      const mockRes: any = { cookie: jest.fn(), clearCookie: jest.fn() };
+      jwtMock.verify.mockImplementation(() => {
+        throw Object.assign(new Error('jwt expired'), { name: 'TokenExpiredError' });
+      });
+
+      await expect(service.refreshToken('token', mockRes)).rejects.toThrow(UnauthorizedException);
+      expect(mockRes.clearCookie).toHaveBeenCalled();
     });
   });
 

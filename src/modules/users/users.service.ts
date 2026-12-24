@@ -22,6 +22,7 @@ import {
 import { OtpType } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import { generateOtp } from '../../common/utils/otp.util';
 
 @Injectable()
 export class UsersService {
@@ -224,7 +225,7 @@ export class UsersService {
     }
 
     // 3. Generate OTP with instant HMAC-SHA256 hashing (<0.01ms vs 130ms bcrypt)
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateOtp();
     const otpHash = this.hashOtp(otp);
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minute expiry
 
@@ -449,7 +450,7 @@ export class UsersService {
     }
 
     // 3. Generate OTP with instant HMAC-SHA256 hashing (<0.01ms vs 130ms bcrypt)
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateOtp();
     const otpHash = this.hashOtp(otp);
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minute expiry
 

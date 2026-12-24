@@ -7,6 +7,7 @@ import compression from 'compression';
 import express, { json, urlencoded } from 'express';
 import * as path from 'path';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { isOriginAllowed, parseOriginList } from './common/utils/cors.util';
 
 function validateEnvironment(logger: Logger, isProduction: boolean) {
   const insecureDefaults = [
@@ -121,28 +122,13 @@ async function bootstrap() {
     exclude: ['/', 'health', 'ready', 'metrics'],
   });
 
-  // Environment-aware CORS configuration
-  // Supports comma-separated, newline-separated, and whitespace-separated origins
-  const rawOrigins = `${process.env.ALLOWED_ORIGINS || ''}\n${process.env.CORS_ORIGINS || ''}`;
-  const envOrigins = rawOrigins
-    .split(/[\r\n,]+/)
-    .map((o) => o.trim().replace(/\/+$/, ''))
-    .filter((o) => o.length > 0);
+  // Exact origins only; see isOriginAllowed() for why shared hosts are excluded.
+  const allowedOrigins = parseOriginList(
+    process.env.ALLOWED_ORIGINS,
+    process.env.CORS_ORIGINS,
+  );
 
-  const defaultDevOrigins = [
-    'http://localhost:3000',
-    'http://localhost:3001',
-    'http://localhost:5173',
-    'http://localhost:8080',
-    'http://127.0.0.1:3000',
-    'http://127.0.0.1:3001',
-    'http://127.0.0.1:5173',
-    'http://127.0.0.1:8080',
-  ];
-
-  const allowedOrigins = Array.from(new Set([...defaultDevOrigins, ...envOrigins]));
-
-  logger.log(`[CORS]: Allowed origins configured: ${JSON.stringify(allowedOrigins)}`);
+  logger.log(`[CORS]: Additional allowed origins: ${JSON.stringify(allowedOrigins)}`);
 
   app.enableCors({
     origin: (origin, callback) => {
@@ -151,26 +137,7 @@ async function bootstrap() {
         return callback(null, true);
       }
 
-      const cleanOrigin = origin.trim().replace(/\/+$/, '');
-
-      // Always allow official KickAt first-party domains
-      const isKickatDomain = /^https?:\/\/([a-zA-Z0-9-]+\.)*kickat\.(in|co\.in)(:\d+)?$/i.test(cleanOrigin);
-      if (isKickatDomain) {
-        return callback(null, true);
-      }
-
-      // Check configured allowed origins
-      if (allowedOrigins.includes(cleanOrigin) || allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-
-      // Allow localhost and loopback in any environment
-      if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanOrigin)) {
-        return callback(null, true);
-      }
-
-      // Allow preview deployments on Vercel and Render
-      if (/^https?:\/\/[a-zA-Z0-9-]+(-[a-zA-Z0-9]+)*\.(vercel\.app|onrender\.com)$/i.test(cleanOrigin)) {
+      if (isOriginAllowed(origin, allowedOrigins, isProduction)) {
         return callback(null, true);
       }
 

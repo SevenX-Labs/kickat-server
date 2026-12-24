@@ -87,7 +87,9 @@ export class AuthController {
         res,
       );
 
-      const targetPath = `${frontendUrl}/auth/callback/google?token=${encodeURIComponent(result.accessToken)}&isNewUser=${result.isNewUser ? 'true' : 'false'}`;
+      // Never put the access token in the URL: it leaks through history, logs and
+      // Referer. The frontend exchanges the refresh cookie set above instead.
+      const targetPath = `${frontendUrl}/auth/callback/google?isNewUser=${result.isNewUser ? 'true' : 'false'}`;
       return res.redirect(targetPath);
     } catch (err: any) {
       const msg = err?.message || 'Google authentication failed';

@@ -2,6 +2,7 @@ import { Type } from "class-transformer";
 import {
   IsBoolean,
   IsEnum,
+  IsInt,
   IsISO8601,
   IsNotEmpty,
   IsNumber,
@@ -40,8 +41,9 @@ export class BuyNowItemDto {
   variantId?: string;
 
   @IsNotEmpty({ message: "quantity is required" })
-  @IsNumber({}, { message: "quantity must be a number" })
+  @IsInt({ message: "quantity must be an integer" })
   @Min(1, { message: "quantity must be at least 1" })
+  @Max(100, { message: "quantity cannot exceed 100" })
   quantity: number;
 }
 

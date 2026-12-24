@@ -294,6 +294,23 @@ describe('CheckoutService - Phase 3 Safety Audit & Pre-Order Guard', () => {
   });
 
   describe('3. placeOrder() - Pre-Order Guard Before Stock Deduction & Order Creation', () => {
+    it.each([
+      ['above the maximum', { minOrderAmount: 0, maxOrderAmount: 100 }],
+      ['below the minimum', { minOrderAmount: 100000, maxOrderAmount: 0 }],
+    ])('rejects a COD order %s before creating it', async (_label, limits) => {
+      settingsService.getPaymentSettingsRaw.mockResolvedValue({
+        cod: { enabled: true, extraFee: 0, ...limits },
+      });
+
+      await expect(
+        service.placeOrder(mockUserId, '11111111-1111-4111-8111-111111111111', {
+          addressId: 'addr-1',
+          paymentMethod: CheckoutPaymentMethodEnum.COD,
+        }),
+      ).rejects.toThrow(/Cash on Delivery is available for orders/);
+      expect(prisma.order.create).not.toHaveBeenCalled();
+    });
+
     it('blocks order creation if shipping weight cannot be determined', async () => {
       shippingService.calculateOrderWeight.mockResolvedValue(null);
 

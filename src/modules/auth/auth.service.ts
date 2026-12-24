@@ -19,10 +19,13 @@ import { LogoutAllDto } from './dto/logout-all.dto';
 import { OtpType, User } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import { generateOtp } from '../../common/utils/otp.util';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { OAuth2Client } from 'google-auth-library';
 import { Response } from 'express';
 import { EmailService, OtpCacheService, OtpSmsService } from '../../common';
+
+const REFRESH_ROTATION_GRACE_MS = 10_000;
 
 @Injectable()
 export class AuthService {
@@ -117,7 +120,7 @@ export class AuthService {
     }
 
     // 3. Generate 6-digit OTP with instant HMAC-SHA256 hashing (<0.01ms vs 130ms bcrypt)
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateOtp();
     const otpHash = this.hashOtp(otp);
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minute expiry
 
@@ -292,7 +295,7 @@ export class AuthService {
     }
 
     // 3. Generate 6-digit OTP with instant HMAC-SHA256 hashing (<0.01ms vs 130ms bcrypt)
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateOtp();
     const otpHash = this.hashOtp(otp);
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minute expiry
 
@@ -583,7 +586,9 @@ export class AuthService {
     return {
       httpOnly: true,
       secure: isProd,
-      sameSite: (isProd ? 'none' : 'lax') as any,
+      // kickat.in and api.kickat.in are same-site, so Lax still reaches the API
+      // from the storefront while keeping the cookie off cross-site requests.
+      sameSite: 'lax' as const,
       path: '/',
       ...(cookieDomain ? { domain: cookieDomain } : {}),
       ...(maxAge ? { maxAge } : {}),
@@ -610,7 +615,7 @@ export class AuthService {
         throw new UnauthorizedException('Missing, invalid, or reused refresh token');
       }
 
-      if (tokenRecord.isRevoked) {
+      if (tokenRecord.isRevoked && !(await this.isWithinRotationGrace(tokenRecord))) {
         await this.prisma.refreshToken.updateMany({
           where: { familyId: tokenRecord.familyId },
           data: { isRevoked: true },
@@ -634,9 +639,45 @@ export class AuthService {
 
       return this.generateTokensAndRespond(user, res, tokenRecord.familyId);
     } catch (error) {
+      const isInvalidToken =
+        error instanceof UnauthorizedException ||
+        ['JsonWebTokenError', 'TokenExpiredError', 'NotBeforeError'].includes(error?.name);
+      if (!isInvalidToken) {
+        // A database blip must not sign the customer out.
+        throw error;
+      }
       res.clearCookie('refreshToken', this.getCookieOptions());
       throw new UnauthorizedException('Missing, invalid, or reused refresh token');
     }
+  }
+
+  /**
+   * The storefront refreshes on every page load, so two tabs, or a reload that
+   * aborts the previous response, can legitimately present a token that was
+   * rotated moments ago. Accept that for a few seconds, provided the family is
+   * still live; anything later is treated as reuse of a stolen token.
+   *
+   * The first token issued after this one marks when it was rotated.
+   */
+  private async isWithinRotationGrace(token: {
+    familyId: string;
+    createdAt: Date;
+  }): Promise<boolean> {
+    const [successor, activeToken] = await Promise.all([
+      this.prisma.refreshToken.findFirst({
+        where: { familyId: token.familyId, createdAt: { gt: token.createdAt } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.prisma.refreshToken.findFirst({
+        where: { familyId: token.familyId, isRevoked: false },
+      }),
+    ]);
+
+    return Boolean(
+      successor &&
+        activeToken &&
+        Date.now() - successor.createdAt.getTime() <= REFRESH_ROTATION_GRACE_MS,
+    );
   }
 
   /**
@@ -645,10 +686,17 @@ export class AuthService {
   async logout(user: User, refreshTokenString: string | undefined, res: Response) {
     if (refreshTokenString) {
       const tokenHash = this.hashToken(refreshTokenString);
-      await this.prisma.refreshToken.updateMany({
+      const tokenRecord = await this.prisma.refreshToken.findUnique({
         where: { tokenHash },
-        data: { isRevoked: true },
       });
+      // Revoke the whole family: a rotation inside the grace window can leave
+      // more than one live token for this session.
+      if (tokenRecord) {
+        await this.prisma.refreshToken.updateMany({
+          where: { familyId: tokenRecord.familyId },
+          data: { isRevoked: true },
+        });
+      }
     }
 
     res.clearCookie('refreshToken', this.getCookieOptions());
