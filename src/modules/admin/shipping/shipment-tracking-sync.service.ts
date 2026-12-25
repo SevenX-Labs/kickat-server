@@ -70,6 +70,8 @@ export class ShipmentTrackingSyncService {
 
   private static readonly REFRESH_INTERVAL_MS = 2 * 60 * 1000;
   private static readonly REFRESH_WAIT_MS = 4000;
+  /** Admin asked for the live status: wait until it is saved, not half-way. */
+  private static readonly FORCED_WAIT_MS = 15000;
   private readonly lastRefresh = new Map<string, number>();
 
   /**
@@ -118,7 +120,9 @@ export class ShipmentTrackingSyncService {
         new Promise((resolve) => {
           timer = setTimeout(
             resolve,
-            ShipmentTrackingSyncService.REFRESH_WAIT_MS,
+            options?.force
+              ? ShipmentTrackingSyncService.FORCED_WAIT_MS
+              : ShipmentTrackingSyncService.REFRESH_WAIT_MS,
           );
         }),
       ]);

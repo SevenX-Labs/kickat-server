@@ -508,6 +508,29 @@ describe('DelhiveryWebhookService', () => {
     expect(notifications.notifyOrderStatusChange).toHaveBeenCalledTimes(1);
   });
 
+  it('makes admin Track wait for a slow sync, but not the customer page', async () => {
+    jest.useFakeTimers();
+    try {
+      const { service, prisma, events, notifications } = setup(OrderStatusEnum.SHIPPED);
+      const sync = new ShipmentTrackingSyncService(
+        prisma, {} as any, events, service, notifications, service,
+      );
+      jest.spyOn(sync, 'syncOrderTracking').mockImplementation(
+        () => new Promise((resolve) => setTimeout(resolve, 6000)) as any,
+      );
+      let customer = false;
+      let admin = false;
+      void sync.refreshIfStale('o1').then(() => (customer = true));
+      void sync.refreshIfStale('o1', { force: true }).then(() => (admin = true));
+      await jest.advanceTimersByTimeAsync(5000);
+      expect([customer, admin]).toEqual([true, false]);
+      await jest.advanceTimersByTimeAsync(1500);
+      expect(admin).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('lets polling drive RTO through the same pipeline', async () => {
     const { service, prisma, events, notifications } = setup(
       OrderStatusEnum.OUT_FOR_DELIVERY,
