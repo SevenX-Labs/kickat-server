@@ -31,6 +31,8 @@ describe('mapDelhiveryStatus', () => {
     ['RTO', 'DL', 'RTO DELIVERED'],
     ['DTO', 'DL', 'DELIVERED'],
     ['Canceled', 'CN', 'CANCELLED'],
+    ['Cancelled', 'UD', 'CANCELLED'],
+    ['Canceled', 'UD', 'CANCELLED'],
   ])('%s/%s -> %s', (status, type, expected) => {
     expect(mapDelhiveryStatus(status, type)).toBe(expected);
   });
@@ -43,6 +45,13 @@ it('tells a cancelled shipment from a missed pickup', () => {
   expect(
     mapDelhiveryStatus('Not Picked', 'UD', 'Shipment not received from client'),
   ).toBe('NOT PICKED');
+  expect(mapDelhiveryStatus('Manifested', 'UD', null, 'DTUP-210')).toBe(
+    'CANCELLED',
+  );
+  // A code left over on a moving parcel never cancels it.
+  expect(mapDelhiveryStatus('In Transit', 'UD', null, 'DTUP-210')).toBe(
+    'IN TRANSIT',
+  );
 });
 
 describe('DelhiveryProvider over HTTP', () => {
@@ -235,6 +244,60 @@ describe('DelhiveryProvider over HTTP', () => {
     );
   });
 
+  describe('cancelled in Delhivery One (X-PNP)', () => {
+    // What Delhivery reports for AWB 24029810000066.
+    const cancelledShipment = (scans: any[] = []) => ({
+      ReferenceNo: 'ORD-1',
+      Status: {
+        Status: 'Not Picked',
+        StatusType: 'UD',
+        StatusCode: 'X-PNP',
+        StatusDateTime: '2026-12-25T19:01:24.936',
+        Instructions: 'Shipment not received from client',
+      },
+      Scans: [
+        { ScanDetail: { Scan: 'Manifested', ScanType: 'UD', StatusCode: 'X-UCI', StatusDateTime: '2026-12-25T18:43:45', Instructions: 'Manifest uploaded' } },
+        ...scans,
+      ],
+    });
+    const track = (Shipment: any) => {
+      routes['/api/v1/packages/json'] = { ShipmentData: [{ Shipment }] };
+      return provider.getShipmentTrackingByAwb('1');
+    };
+
+    it('is a cancellation, and the webhook pipeline reads it as one', async () => {
+      const res = await track(cancelledShipment());
+      expect(res.currentStatus).toBe('CANCELLED');
+      const webhook = new DelhiveryWebhookService({} as any, config({}), {} as any);
+      expect(webhook.extractPayloadFields(res.latestStatusPayload).rawStatus).toBe(
+        'CANCELLED',
+      );
+    });
+
+    it('is not one when Delhivery gave up after failed pickups', async () => {
+      const res = await track(
+        cancelledShipment([
+          { ScanDetail: { Scan: 'Manifested', ScanType: 'UD', StatusCode: 'FMEOD-152', StatusDateTime: '2026-12-25T18:50:00' } },
+        ]),
+      );
+      expect(res.currentStatus).toBe('NOT PICKED');
+    });
+
+    it('never cancels a parcel that is already moving', async () => {
+      const shipment = cancelledShipment();
+      shipment.Scans.push({ ScanDetail: shipment.Status } as any, {
+        ScanDetail: { Scan: 'Not Picked', ScanType: 'UD', StatusCode: 'X-PNP', StatusDateTime: '2026-12-25T19:01:24' },
+      } as any);
+      shipment.Status = {
+        Status: 'In Transit', StatusType: 'UD', StatusCode: 'X-PPOM',
+        StatusDateTime: '2026-12-26T10:00:00', Instructions: 'Picked up',
+      };
+      const res = await track(shipment);
+      expect(res.currentStatus).toBe('IN TRANSIT');
+      expect(res.latestStatusPayload.Shipment.Status.Status).toBe('In Transit');
+    });
+  });
+
   it('treats a waybill without data as not scanned yet', async () => {
     routes['/api/v1/packages/json'] = { Error: 'Data does not exists' };
     expect((await provider.getShipmentTrackingByAwb('1')).activities).toEqual([]);
@@ -417,6 +480,32 @@ describe('DelhiveryWebhookService', () => {
     });
     expect(prisma.order.update).not.toHaveBeenCalled();
     expect(notifications.notifyReturnStatus).toHaveBeenCalled();
+  });
+
+  it('cancels the order when admin Track finds the shipment cancelled', async () => {
+    const { service, prisma, events, notifications } = setup(OrderStatusEnum.SHIPPED);
+    events.recordEvents.mockResolvedValue(1);
+    prisma.order.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    prisma.orderItem = {
+      findMany: jest.fn().mockResolvedValue([{ productId: 'p1', variantId: null, quantity: 1 }]),
+    };
+    prisma.product = { update: jest.fn() };
+    const provider = {
+      getShipmentTrackingByAwb: jest.fn().mockResolvedValue({
+        awb: '123',
+        activities: [{ date: '2026-12-25T13:31:24.000Z', 'sr-status-label': 'CANCELLED' }],
+        latestStatusPayload: payload('Cancelled', 'UD'),
+      }),
+    };
+    const sync = new ShipmentTrackingSyncService(
+      prisma, { getProviderForShipment: () => provider } as any,
+      events, service, notifications, service,
+    );
+    const shipping: any = { getShipmentTracking: jest.fn() };
+    await new ShippingController(shipping, sync as any).getShipmentTracking('o1');
+    expect(prisma.order.updateMany.mock.calls[0][0].data.orderStatus).toBe('CANCELLED');
+    expect(prisma.product.update).toHaveBeenCalledTimes(1);
+    expect(notifications.notifyOrderStatusChange).toHaveBeenCalledTimes(1);
   });
 
   it('lets polling drive RTO through the same pipeline', async () => {

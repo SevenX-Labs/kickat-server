@@ -93,6 +93,7 @@ export class DelhiveryWebhookService extends EkartWebhookService {
         status.Status,
         status.StatusType,
         status.Instructions,
+        status.StatusCode ?? shipment.NSLCode,
       ),
       location: text(status.StatusLocation),
       desc: text(status.Instructions),

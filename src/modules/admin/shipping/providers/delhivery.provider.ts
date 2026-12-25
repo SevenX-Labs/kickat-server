@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { delhiveryTimeMs, mapDelhiveryStatus } from '../delhivery-status.util';
+import { delhiveryTimeMs, DELHIVERY_FAILED_PICKUP,
+  DELHIVERY_NOT_RECEIVED,
+  mapDelhiveryStatus } from '../delhivery-status.util';
 import { buildCourierTrackingUrl } from '../tracking-events.util';
 import {
   AssignAwbParams,
@@ -488,6 +490,7 @@ export class DelhiveryProvider implements ShippingProvider {
         at: detail.StatusDateTime || detail.ScanDateTime,
         location: detail.ScannedLocation,
         note: detail.Instructions,
+        code: detail.StatusCode,
       };
     });
     const latest = shipment?.Status;
@@ -498,17 +501,34 @@ export class DelhiveryProvider implements ShippingProvider {
         at: latest.StatusDateTime,
         location: latest.StatusLocation,
         note: latest.Instructions,
+        code: latest.StatusCode,
       });
     }
 
+    // Without a failed pickup before it, "not received" is a cancellation by the
+    // seller. After failed pickups Delhivery gave up by itself: the customer
+    // still wants the order, so it is left for the seller to rebook or cancel.
+    const pickupFailed = scans.some((scan) =>
+      DELHIVERY_FAILED_PICKUP.test(String(scan.code ?? '')),
+    );
+
     const seen = new Set<string>();
     return scans
-      .map((scan) => ({
-        label: mapDelhiveryStatus(scan.status, scan.type, scan.note),
-        at: delhiveryTimeMs(scan.at),
-        location: scan.location || null,
-        note: scan.note || null,
-      }))
+      .map((scan) => {
+        const cancelledBySeller =
+          String(scan.code ?? '').toUpperCase() === DELHIVERY_NOT_RECEIVED &&
+          !pickupFailed;
+        return {
+          label: cancelledBySeller
+            ? 'CANCELLED'
+            : mapDelhiveryStatus(scan.status, scan.type, scan.note, scan.code),
+          at: delhiveryTimeMs(scan.at),
+          location: scan.location || null,
+          note: cancelledBySeller
+            ? 'Shipment cancelled before pickup'
+            : scan.note || null,
+        };
+      })
       .filter((scan) => {
         const key = `${scan.label}|${scan.at}`;
         if (!scan.label || scan.at === null || seen.has(key)) return false;
@@ -534,29 +554,24 @@ export class DelhiveryProvider implements ShippingProvider {
       shipment?.ExpectedDeliveryDate || shipment?.PromisedDeliveryDate,
     );
     const activities = this.toActivities(shipment);
-    // Later "not received from client" scans hide a cancellation in Status, so
-    // it has to be looked up in the history. It only counts while the parcel
-    // is still uncollected.
+    // A later scan can hide a cancellation in Status, so it is looked up in the
+    // history. It only counts while the parcel is still uncollected: a parcel
+    // that is moving must never be cancelled and refunded.
     const topStatus = mapDelhiveryStatus(
       shipment?.Status?.Status,
       shipment?.Status?.StatusType,
       shipment?.Status?.Instructions,
+      shipment?.Status?.StatusCode,
     );
-    const isTerminal =
-      topStatus === 'DELIVERED' || topStatus === 'RTO DELIVERED';
-    const cancelled = !isTerminal
+    const cancelled = ['MANIFESTED', 'NOT PICKED', 'CANCELLED'].includes(
+      topStatus ?? '',
+    )
       ? activities.find((a) => a.status === 'CANCELLED')
       : undefined;
     return {
       awb: waybill,
       activities,
-      currentStatus: cancelled
-        ? 'CANCELLED'
-        : mapDelhiveryStatus(
-            shipment?.Status?.Status,
-            shipment?.Status?.StatusType,
-            shipment?.Status?.Instructions,
-          ),
+      currentStatus: cancelled ? 'CANCELLED' : topStatus,
       etd: etd ? new Date(etd).toISOString() : null,
       trackUrl: buildCourierTrackingUrl('Delhivery', waybill),
       latestStatusPayload: shipment?.Status
@@ -566,7 +581,7 @@ export class DelhiveryProvider implements ShippingProvider {
               ReferenceNo: shipment.ReferenceNo,
               Status: cancelled
                 ? {
-                    Status: 'Not Picked',
+                    Status: 'Cancelled',
                     StatusType: 'UD',
                     StatusDateTime: cancelled.date,
                     StatusLocation: cancelled.location,
