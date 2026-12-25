@@ -15,7 +15,7 @@ describe('Admin ShippingController', () => {
   const mockShippingService = {
     getShipments: jest.fn(),
     getShipmentById: jest.fn(),
-    bookEkartShipment: jest.fn(),
+    bookShipment: jest.fn(),
     assignCourier: jest.fn(),
     updateShipmentStatus: jest.fn(),
     getShipmentTracking: jest.fn(),
@@ -62,14 +62,14 @@ describe('Admin ShippingController', () => {
     expect(mockShippingService.getShipmentById).toHaveBeenCalledWith('ord-1');
   });
 
-  it('bookEkartShipment should delegate to service', async () => {
+  it('bookShipment should delegate to service', async () => {
     const expected = { success: true, message: 'Booked', isAwbAssigned: true };
-    mockShippingService.bookEkartShipment.mockResolvedValue(expected);
+    mockShippingService.bookShipment.mockResolvedValue(expected);
 
-    const result = await controller.bookEkartShipment('ord-1');
+    const result = await controller.bookShipment('ord-1');
 
     expect(result).toBe(expected);
-    expect(mockShippingService.bookEkartShipment).toHaveBeenCalledWith('ord-1');
+    expect(mockShippingService.bookShipment).toHaveBeenCalledWith('ord-1');
   });
 
   it('assignCourier should delegate to service', async () => {

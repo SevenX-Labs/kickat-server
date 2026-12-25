@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { OrderStatusEnum, PaymentMethodEnum, PaymentStatusEnum } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { ShippingService } from './shipping.service';
 import { EkartWebhookService } from './ekart-webhook.service';
+import { DelhiveryWebhookService } from './delhivery-webhook.service';
 import { OrderTrackingEventsService } from './order-tracking-events.service';
 import {
   parseProviderScan,
@@ -18,6 +19,8 @@ const IN_TRANSIT_STATUSES: OrderStatusEnum[] = [
   OrderStatusEnum.SHIPPED,
   OrderStatusEnum.OUT_FOR_DELIVERY,
   OrderStatusEnum.RETURN_INITIATED,
+  OrderStatusEnum.RTO_INITIATED,
+  OrderStatusEnum.RTO_IN_TRANSIT,
 ];
 
 const ACTIVE_RETURN_STATUSES = [
@@ -44,7 +47,9 @@ const FORWARD_RANK: Partial<Record<OrderStatusEnum, number>> = {
 /**
  * Fallback for missed webhooks: pulls AWB tracking from the provider for
  * in-transit orders and stores the scans through the same persistence path
- * the webhook uses. Cancellation and RTO transitions are left to the webhook.
+ * the webhook uses. Cancellation and RTO transitions stay with the webhook
+ * pipeline, which owns their refund and stock side effects; providers that
+ * return `latestStatusPayload` have their RTO scans fed through it.
  */
 @Injectable()
 export class ShipmentTrackingSyncService {
@@ -59,7 +64,61 @@ export class ShipmentTrackingSyncService {
     private readonly trackingEventsService: OrderTrackingEventsService,
     private readonly webhookService: EkartWebhookService,
     private readonly notificationsService: NotificationsService,
+    @Optional()
+    private readonly delhiveryWebhook?: DelhiveryWebhookService,
   ) {}
+
+  private static readonly REFRESH_INTERVAL_MS = 2 * 60 * 1000;
+  private static readonly REFRESH_WAIT_MS = 4000;
+  private readonly lastRefresh = new Map<string, number>();
+
+  /**
+   * Best-effort refresh when someone opens a tracking page. Limited to one
+   * courier call per order every two minutes, and never delays or fails the
+   * page because the courier is slow; a late result is still stored.
+   */
+  async refreshIfStale(identifier: string): Promise<void> {
+    try {
+      const order = await this.prisma.order.findFirst({
+        where: {
+          OR: [
+            { id: identifier },
+            { orderNumber: identifier },
+            { trackingNumber: identifier },
+          ],
+          orderStatus: { in: IN_TRANSIT_STATUSES },
+          trackingNumber: { not: null },
+        },
+        select: { id: true },
+      });
+      if (!order) return;
+
+      const now = Date.now();
+      const interval = ShipmentTrackingSyncService.REFRESH_INTERVAL_MS;
+      if (now - (this.lastRefresh.get(order.id) ?? 0) < interval) return;
+      for (const [id, at] of this.lastRefresh) {
+        if (now - at >= interval) this.lastRefresh.delete(id);
+      }
+      this.lastRefresh.set(order.id, now);
+
+      let timer: NodeJS.Timeout | undefined;
+      const sync = this.syncOrderTracking(order.id).catch((err: any) =>
+        this.logger.warn(`Tracking refresh failed: ${err?.message || err}`),
+      );
+      await Promise.race([
+        sync,
+        new Promise((resolve) => {
+          timer = setTimeout(
+            resolve,
+            ShipmentTrackingSyncService.REFRESH_WAIT_MS,
+          );
+        }),
+      ]);
+      clearTimeout(timer);
+    } catch (err: any) {
+      this.logger.warn(`Tracking refresh failed: ${err?.message || err}`);
+    }
+  }
 
   /**
    * Pulls and stores tracking for one order on demand. Returns the number of
@@ -82,6 +141,7 @@ export class ShipmentTrackingSyncService {
         paymentStatus: true,
         trackingNumber: true,
         courierPartner: true,
+        shippingProvider: true,
         estimatedDelivery: true,
         shiprocketShipmentId: true,
       },
@@ -94,7 +154,7 @@ export class ShipmentTrackingSyncService {
       return { synced: false, newEvents: 0, message: 'No AWB assigned yet' };
     }
 
-    const provider = this.shippingService.getShippingProvider();
+    const provider = this.shippingService.getProviderForShipment(order);
     if (typeof provider.getShipmentTrackingByAwb !== 'function') {
       return {
         synced: false,
@@ -119,6 +179,26 @@ export class ShipmentTrackingSyncService {
         shipmentId: order.shiprocketShipmentId,
       },
     );
+
+    const etd = result.etd ? new Date(result.etd) : null;
+    if (
+      etd &&
+      !isNaN(etd.getTime()) &&
+      etd.getTime() !== order.estimatedDelivery?.getTime()
+    ) {
+      await this.prisma.order.updateMany({
+        where: { id: order.id },
+        data: { estimatedDelivery: etd },
+      });
+    }
+
+    if (
+      this.delhiveryWebhook &&
+      result.latestStatusPayload &&
+      events.some((e) => e.stage.startsWith('RTO_'))
+    ) {
+      await this.delhiveryWebhook.processPayload(result.latestStatusPayload);
+    }
 
     const statusAdvancedTo = await this.advanceOrderStatusFromEvents(
       order,
@@ -247,11 +327,6 @@ export class ShipmentTrackingSyncService {
     processed: number;
     newEvents: number;
   }> {
-    const provider = this.shippingService.getShippingProvider();
-    if (typeof provider.getShipmentTrackingByAwb !== 'function') {
-      return { processed: 0, newEvents: 0 };
-    }
-
     const orders = await this.prisma.order.findMany({
       where: {
         orderStatus: { in: IN_TRANSIT_STATUSES },
@@ -281,7 +356,7 @@ export class ShipmentTrackingSyncService {
     }
 
     // Also poll return shipments with active AWBs
-    const returnsSynced = await this.syncReturnShipments(provider);
+    const returnsSynced = await this.syncReturnShipments();
 
     return {
       processed: orders.length + returnsSynced.processed,
@@ -295,14 +370,10 @@ export class ShipmentTrackingSyncService {
    */
   private cursorReturnId: string | null = null;
 
-  private async syncReturnShipments(provider: any): Promise<{
+  private async syncReturnShipments(): Promise<{
     processed: number;
     newEvents: number;
   }> {
-    if (typeof provider.getReturnTracking !== 'function') {
-      return { processed: 0, newEvents: 0 };
-    }
-
     const returns = await this.prisma.orderReturn.findMany({
       where: {
         returnAwb: { not: null },
@@ -316,6 +387,7 @@ export class ShipmentTrackingSyncService {
       select: {
         id: true,
         returnAwb: true,
+        courierPartner: true,
         status: true,
         orderId: true,
         order: {
@@ -333,7 +405,9 @@ export class ShipmentTrackingSyncService {
     let newEvents = 0;
 
     for (const ret of returns) {
+      if (!ret.returnAwb) continue;
       try {
+        const provider = this.shippingService.getProviderForShipment(ret);
         const tracking = await provider.getReturnTracking(ret.returnAwb);
         if (!tracking?.checkpoints?.length) continue;
 

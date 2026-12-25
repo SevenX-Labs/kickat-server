@@ -2,23 +2,30 @@ import {
   Body,
   Controller,
   Get,
+  Optional,
   Param,
   Patch,
   Post,
   Query,
 } from '@nestjs/common';
 import { ShippingService } from './shipping.service';
+import { ShipmentTrackingSyncService } from './shipment-tracking-sync.service';
 import { AdminAuth } from '../../../common';
 import {
   AdminShipmentsQueryDto,
   AssignCourierDto,
+  RequestPickupDto,
   UpdateShipmentStatusDto,
 } from './dto/admin-shipping.dto';
 
 @AdminAuth()
 @Controller(['admin/shipments', 'admin/shipping'])
 export class ShippingController {
-  constructor(private readonly shippingService: ShippingService) {}
+  constructor(
+    private readonly shippingService: ShippingService,
+    @Optional()
+    private readonly trackingSync?: ShipmentTrackingSyncService,
+  ) {}
 
   /**
    * GET /api/v1/admin/shipments (or /api/v1/admin/shipping)
@@ -35,7 +42,26 @@ export class ShippingController {
    */
   @Get(':id/tracking')
   async getShipmentTracking(@Param('id') id: string) {
+    await this.trackingSync?.refreshIfStale(id);
     return this.shippingService.getShipmentTracking(id);
+  }
+
+  /**
+   * GET /api/v1/admin/shipments/:id/label
+   * Courier shipping label (PDF URL) for a booked shipment
+   */
+  @Get(':id/label')
+  async getShippingLabel(@Param('id') id: string) {
+    return this.shippingService.getShippingLabel(id);
+  }
+
+  /**
+   * POST /api/v1/admin/shipments/pickup-request
+   * Ask the courier to collect packed parcels from the warehouse
+   */
+  @Post('pickup-request')
+  async requestPickup(@Body() dto: RequestPickupDto) {
+    return this.shippingService.requestPickup(dto);
   }
 
   /**
@@ -49,11 +75,11 @@ export class ShippingController {
 
   /**
    * POST /api/v1/admin/shipments/:id/book
-   * Push / retry booking a forward shipment on Ekart
+   * Push / retry booking a forward shipment with the active courier
    */
   @Post(':id/book')
-  async bookEkartShipment(@Param('id') id: string) {
-    return this.shippingService.bookEkartShipment(id);
+  async bookShipment(@Param('id') id: string) {
+    return this.shippingService.bookShipment(id);
   }
 
   /**

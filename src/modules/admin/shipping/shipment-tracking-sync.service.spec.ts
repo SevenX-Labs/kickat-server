@@ -62,7 +62,7 @@ describe('ShipmentTrackingSyncService', () => {
         { status: 'Picked Up', location: 'Hub A', timestamp: '2026-08-11T10:00:00Z' },
       ],
     });
-    shippingService = { getShippingProvider: jest.fn(() => provider) };
+    shippingService = { getProviderForShipment: jest.fn(() => provider) };
     trackingEvents = { recordEvents: jest.fn().mockResolvedValue(2) };
     // Real progression rules are exercised in the webhook spec; mirror the
     // relevant subset here.
@@ -172,6 +172,8 @@ describe('ShipmentTrackingSyncService', () => {
               OrderStatusEnum.SHIPPED,
               OrderStatusEnum.OUT_FOR_DELIVERY,
               OrderStatusEnum.RETURN_INITIATED,
+              OrderStatusEnum.RTO_INITIATED,
+              OrderStatusEnum.RTO_IN_TRANSIT,
             ],
           },
         }),

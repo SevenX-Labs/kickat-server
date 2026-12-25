@@ -167,6 +167,17 @@ export interface ShipmentTrackingResult {
   currentStatus?: string | null;
   etd?: string | null;
   trackUrl?: string | null;
+  /** Latest status in the provider's own webhook shape, for shared processing. */
+  latestStatusPayload?: any;
+}
+
+export interface PickupRequestParams {
+  /** YYYY-MM-DD */
+  pickupDate: string;
+  /** HH:mm:ss */
+  pickupTime: string;
+  expectedPackageCount: number;
+  pickupLocation: string;
 }
 
 export interface ShippingProvider {
@@ -191,6 +202,10 @@ export interface ShippingProvider {
    * Optional so providers without tracking (e.g. the null provider) stay valid.
    */
   getShipmentTrackingByAwb?(awb: string): Promise<ShipmentTrackingResult>;
+  /** Returns a URL to the printable shipping label PDF. */
+  getShippingLabelUrl?(awb: string): Promise<string>;
+  /** Asks the courier to collect packed parcels from the warehouse. */
+  requestPickup?(params: PickupRequestParams): Promise<{ pickupId: string }>;
   createReturnPickup(
     params: CreateReturnPickupParams,
   ): Promise<ReturnPickupResult>;

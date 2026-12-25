@@ -334,7 +334,7 @@ export class CheckoutService {
   ): Promise<{ isServiceable: boolean; codAvailable: boolean }> {
     const normalizedWeight = Number(weightKg || 0.5);
     const cacheKey = CacheKeys.shippingServiceability(
-      `checkout:${pickupPostcode}:${pincode}:${normalizedWeight.toFixed(2)}`,
+      `checkout:${provider.providerName}:${pickupPostcode}:${pincode}:${normalizedWeight.toFixed(2)}`,
     );
 
     if (typeof this.redis?.get === 'function') {
@@ -419,7 +419,7 @@ export class CheckoutService {
 
     try {
       const pickupPostcode =
-        (this.configService?.get<string>('EKART_PICKUP_PINCODE', '') || '').trim() || '721643';
+        this.shippingService.resolveConfiguredPickupPincode?.() || '721643';
 
       const outcome = await this.resolveProviderServiceability(
         provider,
@@ -1017,7 +1017,7 @@ export class CheckoutService {
 
       if (this.shippingService) {
         // Dispatch courier shipment booking in the background so customer order
-        // confirmation is not stalled by external Ekart API latency or timeouts.
+        // confirmation is not stalled by external courier API latency or timeouts.
         try {
           void Promise.resolve(
             this.shippingService.createShipmentForOrder(order.id),

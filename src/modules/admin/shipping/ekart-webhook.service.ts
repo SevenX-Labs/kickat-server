@@ -83,12 +83,15 @@ export interface ProcessEkartWebhookResult {
 
 @Injectable()
 export class EkartWebhookService {
-  private readonly logger = new Logger(EkartWebhookService.name);
+  protected readonly logger = new Logger(this.constructor.name);
+  /** Overridden by other couriers that share this processing pipeline. */
+  protected readonly providerCode: string = 'EKART';
+  protected readonly courierName: string = 'Ekart';
 
   constructor(
-    private readonly prisma: PrismaService,
-    private readonly configService: ConfigService,
-    private readonly notificationsService: NotificationsService,
+    protected readonly prisma: PrismaService,
+    protected readonly configService: ConfigService,
+    protected readonly notificationsService: NotificationsService,
     @Optional()
     private readonly trackingEventsService?: OrderTrackingEventsService,
     @Optional()
@@ -156,7 +159,7 @@ export class EkartWebhookService {
     return true;
   }
 
-  private extractHeaderValue(
+  protected extractHeaderValue(
     headers: Record<string, any>,
     candidateKeys: string[],
   ): string {
@@ -384,21 +387,25 @@ export class EkartWebhookService {
     options: ProcessEkartWebhookOptions,
   ): Promise<ProcessEkartWebhookResult> {
     const { headers, body, rawBody } = options;
-    this.logger.log('Ekart webhook received.');
+    this.logger.log(`${this.courierName} webhook received.`);
 
     this.verifyHmacSignature(headers, rawBody);
+    return this.processPayload(body);
+  }
 
+  /** Applies an already authenticated provider payload to its order. */
+  async processPayload(body: any): Promise<ProcessEkartWebhookResult> {
     const payloadObject = body && typeof body === 'object' ? body : {};
     const fields = this.extractPayloadFields(payloadObject);
     const { trackingId, wbn, orderNumber, rawStatus, ctime } = fields;
 
     if (!trackingId && !wbn && !orderNumber) {
       this.logger.log(
-        'Ekart webhook test ping or configuration probe acknowledged.',
+        `${this.courierName} webhook test ping or configuration probe acknowledged.`,
       );
       return {
         success: true,
-        message: 'Ekart webhook test ping acknowledged successfully',
+        message: `${this.courierName} webhook test ping acknowledged successfully`,
         matched: false,
         test: true,
       };
@@ -412,15 +419,15 @@ export class EkartWebhookService {
 
     if (!order) {
       this.logger.warn(
-        `Ekart webhook unmatched: No order found for trackingId=${trackingId}, wbn=${wbn}, orderNumber=${orderNumber}.`,
+        `${this.courierName} webhook unmatched: No order found for trackingId=${trackingId}, wbn=${wbn}, orderNumber=${orderNumber}.`,
       );
 
-      const unmatchedEventId = `ekart_unmatched_${trackingId || wbn || orderNumber}_${rawStatus || 'status'}_${ctime || Date.now()}`;
+      const unmatchedEventId = `${this.providerCode.toLowerCase()}_unmatched_${trackingId || wbn || orderNumber}_${rawStatus || 'status'}_${ctime || Date.now()}`;
       try {
         await this.prisma.webhookLog.create({
           data: {
             eventId: unmatchedEventId,
-            event: `EKART_${rawStatus || 'UNMATCHED'}`,
+            event: `${this.providerCode}_${rawStatus || 'UNMATCHED'}`,
             payload: JSON.parse(JSON.stringify(payloadObject)),
             status: 'UNMATCHED',
             processedAt: new Date(),
@@ -433,14 +440,19 @@ export class EkartWebhookService {
       return {
         success: true,
         message:
-          'Ekart webhook received but no matching KickAt order found.',
+          `${this.courierName} webhook received but no matching KickAt order found.`,
         matched: false,
       };
     }
 
     this.logger.log(
-      `Ekart webhook matched order ${order.orderNumber} (id=${order.id}) via ${matchedBy}.`,
+      `${this.courierName} webhook matched order ${order.orderNumber} (id=${order.id}) via ${matchedBy}.`,
     );
+
+    if (orderReturn) {
+      const handled = await this.processReturnUpdate(orderReturn, fields);
+      if (handled) return handled;
+    }
 
     // Record tracking events
     if (this.trackingEventsService) {
@@ -457,13 +469,13 @@ export class EkartWebhookService {
         const msg =
           trackErr instanceof Error ? trackErr.message : String(trackErr);
         this.logger.warn(
-          `Failed to persist Ekart tracking events for order ${order.orderNumber}: ${msg}`,
+          `Failed to persist ${this.courierName} tracking events for order ${order.orderNumber}: ${msg}`,
         );
       }
     }
 
     // Idempotency
-    const eventId = `ekart_${order.id}_${trackingId || wbn || 'noawb'}_${rawStatus || 'status'}_${ctime || ''}`;
+    const eventId = `${this.providerCode.toLowerCase()}_${order.id}_${trackingId || wbn || 'noawb'}_${rawStatus || 'status'}_${ctime || ''}`;
 
     const existingLog = await this.prisma.webhookLog.findUnique({
       where: { eventId },
@@ -471,7 +483,7 @@ export class EkartWebhookService {
 
     if (existingLog) {
       this.logger.log(
-        `Duplicate Ekart webhook event ignored (eventId=${eventId}).`,
+        `Duplicate ${this.courierName} webhook event ignored (eventId=${eventId}).`,
       );
       return {
         success: true,
@@ -486,7 +498,7 @@ export class EkartWebhookService {
     const normalizedStatus = this.normalizeStatus(rawStatus);
     if (rawStatus && !normalizedStatus) {
       this.logger.warn(
-        `Unknown Ekart status: "${rawStatus}" for order ${order.orderNumber}.`,
+        `Unknown ${this.courierName} status: "${rawStatus}" for order ${order.orderNumber}.`,
       );
     }
 
@@ -510,10 +522,10 @@ export class EkartWebhookService {
       updateData.trackingNumber = awb;
     }
     if (!order.courierPartner) {
-      updateData.courierPartner = 'Ekart';
+      updateData.courierPartner = this.courierName;
     }
     if (!order.shippingProvider) {
-      updateData.shippingProvider = 'EKART';
+      updateData.shippingProvider = this.providerCode;
     }
 
     if (shouldAdvanceStatus && normalizedStatus) {
@@ -539,7 +551,7 @@ export class EkartWebhookService {
         await tx.webhookLog.create({
           data: {
             eventId,
-            event: `EKART_${rawStatus || 'UPDATE'}`,
+            event: `${this.providerCode}_${rawStatus || 'UPDATE'}`,
             payload: JSON.parse(JSON.stringify(payloadObject)),
             status: 'SUCCESS',
             processedAt: new Date(),
@@ -573,7 +585,7 @@ export class EkartWebhookService {
     } catch (err: any) {
       if (err?.code === 'P2002') {
         this.logger.log(
-          `Concurrent duplicate Ekart webhook event caught for eventId=${eventId}.`,
+          `Concurrent duplicate ${this.courierName} webhook event caught for eventId=${eventId}.`,
         );
         return {
           success: true,
@@ -584,7 +596,7 @@ export class EkartWebhookService {
         };
       }
       this.logger.error(
-        `Ekart webhook transaction failed for order ${order.orderNumber}: ${err.message}`,
+        `${this.courierName} webhook transaction failed for order ${order.orderNumber}: ${err.message}`,
         err.stack,
       );
       throw err;
@@ -608,7 +620,7 @@ export class EkartWebhookService {
           oldStatus: order.orderStatus,
           newStatus: updatedOrder.orderStatus,
           trackingNumber: updatedOrder.trackingNumber,
-          courierPartner: updatedOrder.courierPartner || 'Ekart',
+          courierPartner: updatedOrder.courierPartner || this.courierName,
         });
       } catch (notifyErr: unknown) {
         const msg =
@@ -629,7 +641,8 @@ export class EkartWebhookService {
 
     // Record RTO initiation timestamp
     if (
-      updatedOrder.orderStatus === OrderStatusEnum.RTO_INITIATED &&
+      (updatedOrder.orderStatus === OrderStatusEnum.RTO_INITIATED ||
+        updatedOrder.orderStatus === OrderStatusEnum.RTO_IN_TRANSIT) &&
       !order.rtoInitiatedAt
     ) {
       await this.prisma.order
@@ -644,11 +657,22 @@ export class EkartWebhookService {
 
     return {
       success: true,
-      message: 'Ekart webhook processed successfully',
+      message: `${this.courierName} webhook processed successfully`,
       orderId: updatedOrder.id,
       orderNumber: updatedOrder.orderNumber,
       matched: true,
     };
+  }
+
+  /**
+   * Hook for couriers whose reverse-pickup scans must update the return record
+   * rather than the original order. Returning null keeps the default flow.
+   */
+  protected processReturnUpdate(
+    _orderReturn: any,
+    _fields: ReturnType<typeof this.extractPayloadFields>,
+  ): Promise<ProcessEkartWebhookResult | null> {
+    return Promise.resolve(null);
   }
 
   private async handleRtoDelivered(order: any): Promise<void> {

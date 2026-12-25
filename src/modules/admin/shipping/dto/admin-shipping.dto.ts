@@ -6,6 +6,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -92,6 +93,23 @@ export class AssignCourierDto {
   @IsString()
   @MaxLength(500)
   notes?: string;
+}
+
+export class RequestPickupDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'pickupDate must be YYYY-MM-DD' })
+  @IsDateString()
+  pickupDate: string;
+
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/, {
+    message: 'pickupTime must be HH:mm:ss',
+  })
+  pickupTime: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  expectedPackageCount: number;
 }
 
 export class UpdateShipmentStatusDto {

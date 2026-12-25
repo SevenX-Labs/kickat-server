@@ -31,7 +31,9 @@ import { OrderAgainQueryDto } from './dto/order-again-query.dto';
 import { OrderStatusEnum, PaymentStatusEnum } from '@prisma/client';
 import { PaymentsService } from '../payments/payments.service';
 import { ShippingService } from '../admin/shipping/shipping.service';
+import { ShipmentTrackingSyncService } from '../admin/shipping/shipment-tracking-sync.service';
 import {
+  buildCourierTrackingUrl,
   buildTrackingTimeline,
   getLatestEventLocation,
   getTrackingPlaceholderMessage,
@@ -88,6 +90,7 @@ export class OrdersService {
     private readonly invoicePdfService: InvoicePdfService,
     @Optional() private readonly paymentsService?: PaymentsService,
     @Optional() private readonly shippingService?: ShippingService,
+    @Optional() private readonly trackingSync?: ShipmentTrackingSyncService,
   ) {}
 
   /**
@@ -705,8 +708,7 @@ export class OrdersService {
     courier: string | null,
     awb: string | null,
   ): string {
-    if (!awb) return '';
-    return `https://app.elite.ekartlogistics.in/track/${encodeURIComponent(awb)}`;
+    return buildCourierTrackingUrl(courier, awb);
   }
 
   /**
@@ -722,7 +724,11 @@ export class OrdersService {
     const cached = await this.redis.get<any>(cacheKey);
     if (cached) return cached;
 
-    const order = await this.findOrderAndVerifyOwnership(userId, id);
+    let order = await this.findOrderAndVerifyOwnership(userId, id);
+    if (order.trackingNumber && this.trackingSync) {
+      await this.trackingSync.refreshIfStale(order.id);
+      order = await this.findOrderAndVerifyOwnership(userId, id);
+    }
 
     const awb = order.trackingNumber || null;
     const courier = order.courierPartner || null;
@@ -826,7 +832,7 @@ export class OrdersService {
     }
 
     try {
-      const provider = this.shippingService.getShippingProvider();
+      const provider = this.shippingService.getProviderForShipment(order);
       if (!provider.getShipmentTrackingByAwb) {
         return {
           success: true,
@@ -931,7 +937,9 @@ export class OrdersService {
       };
     }
 
-    const provider = this.shippingService.getShippingProvider();
+    const provider = this.shippingService.getProviderForShipment({
+      courierPartner: returnRecord.courierPartner,
+    });
     const tracking = await provider.getReturnTracking(returnRecord.returnAwb);
 
     return {
@@ -1371,7 +1379,7 @@ export class OrdersService {
             where: { id: returnRecord.id },
             data: {
               returnAwb: pickupResult.awbNumber,
-              courierPartner: pickupResult.courierPartner || 'Ekart',
+              courierPartner: pickupResult.courierPartner || pickupResult.providerName,
               pickupScheduledDate: new Date(),
               status: 'PICKUP_SCHEDULED',
             },

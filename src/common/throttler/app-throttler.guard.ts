@@ -167,7 +167,7 @@ export class AppThrottlerGuard extends ThrottlerGuard {
 
   /**
    * Identifies routes that should NEVER be rate-limited by customer throttling:
-   * - Webhooks (Razorpay / Ekart)
+   * - Webhooks (Razorpay / couriers)
    * - Admin management routes
    */
   private shouldSkipRoute(

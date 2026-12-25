@@ -5,7 +5,7 @@ import { OrderStatusEnum, PaymentMethodEnum } from '@prisma/client';
  *
  * Everything here works only with what the provider actually reported: no
  * hub names, locations or timestamps are ever invented. Shared by the
- * Ekart webhook, the on-demand/cron AWB sync, and the customer + admin
+ * courier webhooks, the on-demand/cron AWB sync, and the customer + admin
  * tracking APIs.
  */
 
@@ -57,6 +57,8 @@ export interface StoredTrackingEvent {
 
 const EXACT_STAGE_MAP: Record<string, TrackingStage> = {
   'AWB ASSIGNED': 'PACKED',
+  MANIFESTED: 'PACKED',
+  'NOT PICKED': 'PACKED',
   'LABEL GENERATED': 'PACKED',
   'MANIFEST GENERATED': 'PACKED',
   'READY TO SHIP': 'PACKED',
@@ -135,6 +137,23 @@ export function mapProviderStatusToStage(
   return null;
 }
 
+/** Public tracking page for a courier; empty when we do not know a real one. */
+export function buildCourierTrackingUrl(
+  courier?: string | null,
+  awb?: string | null,
+): string {
+  if (!awb) return '';
+  const name = String(courier || '').toLowerCase();
+  const id = encodeURIComponent(awb);
+  if (name.includes('delhivery')) {
+    return `https://www.delhivery.com/track/package/${id}`;
+  }
+  if (name.includes('ekart')) {
+    return `https://app.elite.ekartlogistics.in/track/${id}`;
+  }
+  return '';
+}
+
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
 function istToDate(
@@ -155,6 +174,7 @@ function istToDate(
 /**
  * Parses provider timestamps. Zone-less values are treated as IST:
  *   - "2023-05-19 11:59:16"
+ *   - "2019-01-09T17:10:42.767" (fraction ignored)
  *   - "23 05 2023 11:43:52"
  * Values carrying an explicit zone (ISO-8601) are parsed as-is.
  */
@@ -168,7 +188,7 @@ export function parseProviderTimestamp(value: unknown): Date | null {
 
   const text = String(value).trim();
 
-  let m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(
+  let m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/.exec(
     text,
   );
   if (m) return istToDate(m[1], m[2], m[3], m[4], m[5], m[6]);

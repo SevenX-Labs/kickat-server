@@ -87,7 +87,9 @@ export class DeliveryEstimateService {
     }
 
     // 3. Resolve warehouse pickup pincode
-    const pickupLocationName = (this.configService.get<string>('EKART_PICKUP_ALIAS', '') || '').trim();
+    const pickupLocationName =
+      this.shippingService?.resolveConfiguredPickupLocation?.() ||
+      (this.configService.get<string>('EKART_PICKUP_ALIAS', '') || '').trim();
 
     let pickupPostcode: string | null = null;
     if (pickupLocationName && typeof provider.getPickupLocationPincode === 'function') {
@@ -103,7 +105,9 @@ export class DeliveryEstimateService {
     }
 
     if (!pickupPostcode || !/^\d{6}$/.test(pickupPostcode)) {
-      pickupPostcode = (this.configService.get<string>('EKART_PICKUP_PINCODE', '') || '').trim() || '721643';
+      pickupPostcode =
+        this.shippingService?.resolveConfiguredPickupPincode?.() ||
+        (this.configService.get<string>('EKART_PICKUP_PINCODE', '') || '').trim() || '721643';
     }
 
     // Use chargeable weight for serviceability if available
@@ -165,7 +169,11 @@ export class DeliveryEstimateService {
       const result: DeliveryEstimateResult = {
         available: true,
         pincode: rawPincode,
-        courierName: check.courierGroup || `Ekart ${(this.configService.get<string>('EKART_DEFAULT_SERVICE', 'SURFACE') || 'SURFACE').trim()}`,
+        courierName:
+          check.courierGroup ||
+          (provider.providerName === 'DELHIVERY'
+            ? 'Delhivery'
+            : `Ekart ${(this.configService.get<string>('EKART_DEFAULT_SERVICE', 'SURFACE') || 'SURFACE').trim()}`),
         estimatedDeliveryDate: estimatedDateStr,
         estimatedDeliveryDays: deliveryDays,
         formattedDate: formattedDateStr,

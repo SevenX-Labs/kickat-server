@@ -5,6 +5,9 @@ import { ShippingService } from "./shipping.service";
 import { ShippingController } from "./shipping.controller";
 import { EkartWebhookController } from "./ekart-webhook.controller";
 import { EkartWebhookService } from "./ekart-webhook.service";
+import { DelhiveryWebhookController } from "./delhivery-webhook.controller";
+import { DelhiveryWebhookService } from "./delhivery-webhook.service";
+import { DelhiveryProvider } from "./providers/delhivery.provider";
 import { NullShippingProvider } from "./providers/null-shipping.provider";
 import { EkartProvider } from "./providers/ekart.provider";
 import { DeliveryEstimateService } from "./delivery-estimate.service";
@@ -17,13 +20,16 @@ import { ShipmentTrackingSyncService } from "./shipment-tracking-sync.service";
   controllers: [
     ShippingController,
     EkartWebhookController,
+    DelhiveryWebhookController,
     DeliveryEstimateController,
   ],
   providers: [
     ShippingService,
     EkartWebhookService,
+    DelhiveryWebhookService,
     NullShippingProvider,
     EkartProvider,
+    DelhiveryProvider,
     DeliveryEstimateService,
     OrderTrackingEventsService,
     ShipmentTrackingSyncService,
@@ -31,8 +37,10 @@ import { ShipmentTrackingSyncService } from "./shipment-tracking-sync.service";
   exports: [
     ShippingService,
     EkartWebhookService,
+    DelhiveryWebhookService,
     NullShippingProvider,
     EkartProvider,
+    DelhiveryProvider,
     DeliveryEstimateService,
     OrderTrackingEventsService,
     ShipmentTrackingSyncService,

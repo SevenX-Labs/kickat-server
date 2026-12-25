@@ -2,6 +2,7 @@ import { OrderTrackingEventsService } from "./order-tracking-events.service";
 import { NotificationsService } from '../../notifications/notifications.service';
 import { ConfigService } from '@nestjs/config';
 import { NullShippingProvider } from './providers/null-shipping.provider';
+import { DelhiveryProvider } from './providers/delhivery.provider';
 import { EkartProvider } from './providers/ekart.provider';
 import {
   AssignAwbResult,
@@ -23,10 +24,12 @@ import {
   AdminShipmentSortEnum,
   AdminShipmentsQueryDto,
   AssignCourierDto,
+  RequestPickupDto,
   UpdateShipmentStatusDto,
 } from './dto/admin-shipping.dto';
 import { OrderStatusEnum } from '@prisma/client';
 import {
+  buildCourierTrackingUrl,
   buildTrackingTimeline,
   serializeTrackingEvents,
 } from './tracking-events.util';
@@ -49,14 +52,32 @@ export class ShippingService {
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly ekartProvider?: EkartProvider,
     @Optional() private readonly trackingEventsService?: OrderTrackingEventsService,
+    @Optional() private readonly delhiveryProvider?: DelhiveryProvider,
   ) {
-    if (this.ekartProvider?.isConfigured()) {
-      this.shippingProvider = this.ekartProvider;
-      this.logger.log('Active shipping provider initialized: EKART');
-    } else {
-      this.shippingProvider = this.nullShippingProvider;
+    // SHIPPING_PROVIDER selects who books new shipments. Without it, Delhivery
+    // is preferred. An explicitly selected but unconfigured provider is an
+    // error, never a silent switch to the other courier.
+    const requested = (
+      this.configService.get<string>('SHIPPING_PROVIDER', '') || ''
+    )
+      .trim()
+      .toUpperCase();
+    const candidates =
+      requested === 'DELHIVERY'
+        ? [this.delhiveryProvider]
+        : requested === 'EKART'
+          ? [this.ekartProvider]
+          : [this.delhiveryProvider, this.ekartProvider];
+    const active = candidates.find((provider) => provider?.isConfigured());
+
+    this.shippingProvider = active ?? this.nullShippingProvider;
+    if (active) {
       this.logger.log(
-        'Active shipping provider initialized: NULL (UNCONFIGURED — set EKART_CLIENT_ID, EKART_USERNAME, EKART_PASSWORD)',
+        `Active shipping provider initialized: ${active.providerName}`,
+      );
+    } else {
+      this.logger.error(
+        `No shipping provider is active (SHIPPING_PROVIDER=${requested || 'unset'}). Set SHIPPING_PROVIDER=DELHIVERY and DELHIVERY_API_KEY.`,
       );
     }
   }
@@ -66,13 +87,94 @@ export class ShippingService {
   }
 
   /**
+   * Provider that owns an existing shipment. Orders booked with the previous
+   * courier must keep being tracked and cancelled there after a switch.
+   */
+  getProviderForShipment(shipment: {
+    courierPartner?: string | null;
+    shippingProvider?: string | null;
+  }): ShippingProvider {
+    for (const value of [shipment.courierPartner, shipment.shippingProvider]) {
+      const name = (value || '').toLowerCase();
+      const owner = name.includes('delhivery')
+        ? this.delhiveryProvider
+        : name.includes('ekart')
+          ? this.ekartProvider
+          : undefined;
+      if (owner) {
+        if (owner.providerName === this.shippingProvider.providerName) {
+          return this.shippingProvider;
+        }
+        return owner.isConfigured() ? owner : this.nullShippingProvider;
+      }
+    }
+    return this.shippingProvider;
+  }
+
+  /** Printable courier label for a booked shipment. */
+  async getShippingLabel(orderIdentifier: string) {
+    const order = await this.findOrderByAnyIdentifier(orderIdentifier);
+    if (!order.trackingNumber) {
+      throw new BadRequestException('This order has no AWB yet.');
+    }
+    const provider = this.getProviderForShipment(order);
+    if (!provider.getShippingLabelUrl) {
+      throw new BadRequestException(
+        `Labels are not available for ${order.courierPartner || 'this courier'}.`,
+      );
+    }
+    try {
+      const url = await provider.getShippingLabelUrl(order.trackingNumber);
+      return { success: true, data: { url, awbNumber: order.trackingNumber } };
+    } catch (err: unknown) {
+      throw new BadRequestException(
+        err instanceof Error ? err.message : 'Could not fetch the label.',
+      );
+    }
+  }
+
+  /** Asks the active courier to collect packed parcels from the warehouse. */
+  async requestPickup(dto: RequestPickupDto) {
+    const pickupLocation = this.resolveConfiguredPickupLocation();
+    if (!this.shippingProvider.requestPickup) {
+      throw new BadRequestException(
+        'The active courier does not support pickup requests.',
+      );
+    }
+    if (!pickupLocation) {
+      throw new BadRequestException('Pickup location is not configured.');
+    }
+    try {
+      const { pickupId } = await this.shippingProvider.requestPickup({
+        pickupDate: dto.pickupDate,
+        pickupTime: dto.pickupTime,
+        expectedPackageCount: dto.expectedPackageCount,
+        pickupLocation,
+      });
+      return {
+        success: true,
+        message: `Pickup requested for ${dto.pickupDate} ${dto.pickupTime}`,
+        data: { pickupId },
+      };
+    } catch (err: unknown) {
+      throw new BadRequestException(
+        err instanceof Error ? err.message : 'Could not request the pickup.',
+      );
+    }
+  }
+
+  /**
    * Resolves the configured warehouse pickup location name for the active shipping provider.
    */
   resolveConfiguredPickupLocation(explicitLocation?: string): string {
     if (explicitLocation && explicitLocation.trim()) {
       return explicitLocation.trim();
     }
-    return (this.configService.get<string>("EKART_PICKUP_ALIAS", "") || "").trim();
+    const key =
+      this.shippingProvider.providerName === 'DELHIVERY'
+        ? 'DELHIVERY_PICKUP_LOCATION'
+        : 'EKART_PICKUP_ALIAS';
+    return (this.configService.get<string>(key, '') || '').trim();
   }
 
   /**
@@ -82,7 +184,11 @@ export class ShippingService {
     if (explicitPincode && explicitPincode.trim()) {
       return explicitPincode.trim();
     }
-    return (this.configService.get<string>("EKART_PICKUP_PINCODE", "") || "").trim();
+    const key =
+      this.shippingProvider.providerName === 'DELHIVERY'
+        ? 'DELHIVERY_PICKUP_PINCODE'
+        : 'EKART_PICKUP_PINCODE';
+    return (this.configService.get<string>(key, '') || '').trim();
   }
 
   /**
@@ -120,8 +226,7 @@ export class ShippingService {
     courier: string | null,
     awb: string | null,
   ): string {
-    if (!awb) return '';
-    return `https://app.elite.ekartlogistics.in/track/${awb}`;
+    return buildCourierTrackingUrl(courier, awb);
   }
 
   /**
@@ -555,7 +660,7 @@ export class ShippingService {
     const order = await this.findOrderByAnyIdentifier(id);
 
     const awb = order.trackingNumber || `TRK-${order.orderNumber}`;
-    const courier = order.courierPartner || 'Ekart';
+    const courier = order.courierPartner || 'Unassigned';
     const isRTO =
       order.orderStatus === OrderStatusEnum.RETURN_INITIATED ||
       order.orderStatus === OrderStatusEnum.RETURNED;
@@ -1002,7 +1107,7 @@ export class ShippingService {
         }
 
         // Pickup location validation (no hardcoded fallback)
-        const activeProviderName = this.shippingProvider?.providerName || 'EKART';
+        const activeProviderName = this.shippingProvider.providerName;
         const pickupLocation = this.resolveConfiguredPickupLocation(
           options?.pickupLocation,
         );
@@ -1170,10 +1275,18 @@ export class ShippingService {
         const saved = await this.prisma.order.update({
           where: { id: order.id },
           data: {
-            shippingProvider: 'EKART',
+            ...(result.isConfigured
+              ? {
+                  shippingProvider: result.providerName,
+                  courierPartner:
+                    result.courierName ||
+                    (result.providerName === 'DELHIVERY'
+                      ? 'Delhivery'
+                      : 'Ekart'),
+                }
+              : {}),
             shiprocketOrderId: remoteOrderId,
             shiprocketShipmentId: shipmentId,
-            courierPartner: 'Ekart',
             trackingNumber: result.awbCode || order.trackingNumber || null,
             orderStatus: targetStatus,
           },
@@ -1500,18 +1613,20 @@ export class ShippingService {
       };
     }
 
-    // Active provider cannot cancel (e.g. the null/unconfigured provider).
-    if (typeof this.shippingProvider.cancelShipment !== 'function') {
+    const provider = this.getProviderForShipment(order);
+
+    // Owning provider cannot cancel (e.g. the null/unconfigured provider).
+    if (typeof provider.cancelShipment !== 'function') {
       this.logger.warn(
-        `Active shipping provider ${this.shippingProvider.providerName} does not support shipment cancellation (order ${order.orderNumber}).`,
+        `Shipping provider ${provider.providerName} does not support shipment cancellation (order ${order.orderNumber}).`,
       );
       return {
         success: false,
-        message: `Provider ${this.shippingProvider.providerName} does not support shipment cancellation`,
+        message: `Provider ${provider.providerName} does not support shipment cancellation`,
       };
     }
 
-    const result = await this.shippingProvider.cancelShipment({
+    const result = await provider.cancelShipment({
       shiprocketOrderId: order.shiprocketOrderId,
       shiprocketShipmentId: order.shiprocketShipmentId,
     });
@@ -1533,14 +1648,14 @@ export class ShippingService {
   }
 
   /**
-   * Manually push / retry booking a forward Ekart shipment for an eligible order.
+   * Manually push / retry booking a forward courier shipment for an eligible order.
    */
-  async bookEkartShipment(orderIdentifier: string) {
+  async bookShipment(orderIdentifier: string) {
     const order = await this.findOrderByAnyIdentifier(orderIdentifier);
 
     if (order.orderStatus === OrderStatusEnum.CANCELLED) {
       throw new BadRequestException(
-        'Cannot push a cancelled order to Ekart.',
+        'Cannot ship a cancelled order.',
       );
     }
 
@@ -1549,7 +1664,7 @@ export class ShippingService {
       String(order.paymentMethod || '').toUpperCase() !== 'COD'
     ) {
       throw new BadRequestException(
-        'Cannot push order to Ekart while online payment is still pending.',
+        'Cannot ship an order while its online payment is still pending.',
       );
     }
 
@@ -1558,7 +1673,7 @@ export class ShippingService {
       this.shippingProvider.providerName === 'UNCONFIGURED'
     ) {
       throw new BadRequestException(
-        'Ekart shipping provider is not configured on the server.',
+        'No shipping provider is configured on the server.',
       );
     }
 
@@ -1571,7 +1686,7 @@ export class ShippingService {
       const message =
         err instanceof Error && err.message
           ? err.message
-          : 'Failed to book shipment on Ekart.';
+          : 'Failed to book the shipment.';
       throw new BadRequestException(message);
     }
   }
