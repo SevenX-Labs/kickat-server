@@ -704,16 +704,6 @@ export class EkartWebhookService {
             });
           }
         }
-
-        if (
-          fullOrder.paymentMethod !== PaymentMethodEnum.COD &&
-          fullOrder.paymentStatus === PaymentStatusEnum.COMPLETED
-        ) {
-          await tx.order.update({
-            where: { id: order.id },
-            data: { paymentStatus: PaymentStatusEnum.REFUND_INITIATED },
-          });
-        }
       });
 
       this.logger.log(
@@ -725,15 +715,23 @@ export class EkartWebhookService {
         fullOrder.paymentStatus === PaymentStatusEnum.COMPLETED &&
         this.paymentsService
       ) {
+        // paymentStatus must still be COMPLETED here: the payments service only
+        // refunds captured payments and moves the status forward itself.
         try {
-          await this.paymentsService.initiateRefundForOrder({
+          const refund = await this.paymentsService.initiateRefundForOrder({
             orderId: fullOrder.id,
             amount: fullOrder.grandTotal,
             reason: 'RTO — parcel returned to origin',
           });
-          this.logger.log(
-            `Razorpay refund initiated for RTO order ${fullOrder.orderNumber}.`,
-          );
+          if (refund.refundInitiated) {
+            this.logger.log(
+              `Razorpay refund initiated for RTO order ${fullOrder.orderNumber}.`,
+            );
+          } else {
+            this.logger.error(
+              `Refund NOT initiated for RTO order ${fullOrder.orderNumber}: ${refund.message}`,
+            );
+          }
         } catch (refundErr: any) {
           this.logger.error(
             `Failed to initiate refund for RTO order ${fullOrder.orderNumber}: ${refundErr.message}`,

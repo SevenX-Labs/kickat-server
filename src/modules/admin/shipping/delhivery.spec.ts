@@ -300,6 +300,25 @@ describe('DelhiveryWebhookService', () => {
     expect(data.paymentStatus).toBeUndefined();
   });
 
+  it('refunds a prepaid RTO while the payment is still COMPLETED', async () => {
+    const { prisma, notifications } = setup(OrderStatusEnum.RTO_IN_TRANSIT);
+    const order = await prisma.order.findUnique();
+    Object.assign(order, { paymentMethod: 'UPI', paymentStatus: 'COMPLETED', grandTotal: 125 });
+    const payments: any = {
+      initiateRefundForOrder: jest.fn().mockResolvedValue({ refundInitiated: true }),
+    };
+    const service = new DelhiveryWebhookService(
+      prisma, config({}), notifications, undefined, payments,
+    );
+    await service.processPayload(payload('RTO', 'DL'));
+    expect(payments.initiateRefundForOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId: 'o1', amount: 125 }),
+    );
+    for (const [{ data }] of prisma.order.update.mock.calls) {
+      expect(data.paymentStatus).toBeUndefined();
+    }
+  });
+
   it('applies return scans to the return, not the order', async () => {
     const { send, prisma, notifications } = setup(
       OrderStatusEnum.RETURN_INITIATED,
