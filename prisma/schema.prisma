@@ -831,6 +831,21 @@ model AdminResetToken {
   @@map("admin_reset_tokens")
 }
 
+/// One courier pickup request per calendar day (IST), automatic or manual.
+model PickupRequest {
+  id               String   @id @default(uuid())
+  pickupDate       String   @unique
+  pickupTime       String
+  status           String
+  packageCount     Int      @default(0)
+  providerPickupId String?
+  message          String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@map("pickup_requests")
+}
+
 model SystemSetting {
   id        String   @id @default(uuid())
   group     String

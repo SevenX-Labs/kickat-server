@@ -34,7 +34,12 @@ export const TRACKING_STAGE_TITLES: Record<TrackingStage, string> = {
   UPDATE: 'Shipment Update',
 };
 
-export type TrackingEventSource = 'WEBHOOK' | 'POLL' | 'ADMIN' | 'MANUAL';
+export type TrackingEventSource = 
+  | 'WEBHOOK'
+  | 'POLL'
+  | 'ADMIN'
+  | 'MANUAL'
+  | 'SYSTEM';
 
 export interface ParsedTrackingEvent {
   rawStatus: string;
@@ -338,7 +343,10 @@ function eventToStep(
       : 'UPDATE';
   return {
     stage,
-    title: TRACKING_STAGE_TITLES[stage],
+    title:
+      event.rawStatus === 'PICKUP SCHEDULED'
+        ? 'Pickup Scheduled'
+        : TRACKING_STAGE_TITLES[stage],
     location: event.location || null,
     timestamp: event.eventAt,
     isCompleted: true,

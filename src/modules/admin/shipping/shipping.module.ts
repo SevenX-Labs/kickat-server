@@ -13,10 +13,12 @@ import { EkartProvider } from "./providers/ekart.provider";
 import { DeliveryEstimateService } from "./delivery-estimate.service";
 import { DeliveryEstimateController } from "./delivery-estimate.controller";
 import { OrderTrackingEventsService } from "./order-tracking-events.service";
+import { PickupSchedulerService } from "./pickup-scheduler.service";
+import { SettingsModule } from "../settings/settings.module";
 import { ShipmentTrackingSyncService } from "./shipment-tracking-sync.service";
 
 @Module({
-  imports: [NotificationsModule, forwardRef(() => PaymentsModule)],
+  imports: [NotificationsModule, SettingsModule, forwardRef(() => PaymentsModule)],
   controllers: [
     ShippingController,
     EkartWebhookController,
@@ -33,6 +35,7 @@ import { ShipmentTrackingSyncService } from "./shipment-tracking-sync.service";
     DeliveryEstimateService,
     OrderTrackingEventsService,
     ShipmentTrackingSyncService,
+    PickupSchedulerService,
   ],
   exports: [
     ShippingService,

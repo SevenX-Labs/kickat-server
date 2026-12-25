@@ -82,6 +82,9 @@ export const DEFAULT_DELIVERY_SETTINGS = {
   extraFeeAmount: 0,
   isExtraFeeCompulsory: true,
   returnWindowDays: 7,
+  autoPickupEnabled: true,
+  autoPickupTime: "14:00",
+  autoPickupSkipSunday: true,
 };
 
 @Injectable()

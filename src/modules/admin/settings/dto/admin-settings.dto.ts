@@ -5,6 +5,7 @@ import {
   IsOptional,
   IsString,
   IsUrl,
+  Matches,
   Max,
   Min,
   ValidateIf,
@@ -219,6 +220,20 @@ export class UpdateDeliverySettingsDto {
   @Min(0, { message: "returnWindowDays cannot be negative" })
   @Max(90, { message: "returnWindowDays cannot exceed 90 days" })
   returnWindowDays?: number;
+
+  @IsOptional()
+  @IsBoolean({ message: "autoPickupEnabled must be a boolean" })
+  autoPickupEnabled?: boolean;
+
+  @IsOptional()
+  @Matches(/^(1[0-8]):[0-5]\d$/, {
+    message: "autoPickupTime must be between 10:00 and 18:59 (HH:mm)",
+  })
+  autoPickupTime?: string;
+
+  @IsOptional()
+  @IsBoolean({ message: "autoPickupSkipSunday must be a boolean" })
+  autoPickupSkipSunday?: boolean;
 }
 
 

@@ -9,6 +9,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { ShippingService } from './shipping.service';
+import { PickupSchedulerService } from './pickup-scheduler.service';
 import { ShipmentTrackingSyncService } from './shipment-tracking-sync.service';
 import { AdminAuth } from '../../../common';
 import {
@@ -25,6 +26,8 @@ export class ShippingController {
     private readonly shippingService: ShippingService,
     @Optional()
     private readonly trackingSync?: ShipmentTrackingSyncService,
+    @Optional()
+    private readonly pickupScheduler?: PickupSchedulerService,
   ) {}
 
   /**
@@ -61,7 +64,18 @@ export class ShippingController {
    */
   @Post('pickup-request')
   async requestPickup(@Body() dto: RequestPickupDto) {
-    return this.shippingService.requestPickup(dto);
+    return this.pickupScheduler
+      ? this.pickupScheduler.requestManually(dto)
+      : this.shippingService.requestPickup(dto);
+  }
+
+  /**
+   * GET /api/v1/admin/shipments/pickup-plan
+   * Today's pickup status and the next automatic pickup
+   */
+  @Get('pickup-plan')
+  async getPickupPlan() {
+    return this.pickupScheduler?.getPlan();
   }
 
   /**
