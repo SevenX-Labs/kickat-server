@@ -93,9 +93,9 @@ export class EkartWebhookService {
     protected readonly configService: ConfigService,
     protected readonly notificationsService: NotificationsService,
     @Optional()
-    private readonly trackingEventsService?: OrderTrackingEventsService,
+    protected readonly trackingEventsService?: OrderTrackingEventsService,
     @Optional()
-    private readonly paymentsService?: PaymentsService,
+    protected readonly paymentsService?: PaymentsService,
   ) {}
 
   verifyHmacSignature(

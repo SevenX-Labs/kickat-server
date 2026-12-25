@@ -1,4 +1,9 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  OrderStatusEnum,
+  PaymentMethodEnum,
+  PaymentStatusEnum,
+} from '@prisma/client';
 import * as crypto from 'crypto';
 import {
   EkartWebhookService,
@@ -24,6 +29,14 @@ const RETURN_STATUS_BY_LABEL: Record<string, string> = {
   'IN TRANSIT': 'IN_TRANSIT',
   DELIVERED: 'RETURN_RECEIVED',
 };
+
+/** A cancellation at the courier can only cancel an undelivered order. */
+const CANCELLABLE_STATUSES: OrderStatusEnum[] = [
+  OrderStatusEnum.PLACED,
+  OrderStatusEnum.PROCESSING,
+  OrderStatusEnum.PACKED,
+  OrderStatusEnum.SHIPPED,
+];
 
 /**
  * Delhivery scan push. Shares matching, idempotency, status progression,
@@ -76,7 +89,11 @@ export class DelhiveryWebhookService extends EkartWebhookService {
       trackingId: text(shipment.AWB),
       wbn: null,
       orderNumber: text(shipment.ReferenceNo),
-      rawStatus: mapDelhiveryStatus(status.Status, status.StatusType),
+      rawStatus: mapDelhiveryStatus(
+        status.Status,
+        status.StatusType,
+        status.Instructions,
+      ),
       location: text(status.StatusLocation),
       desc: text(status.Instructions),
       attempts: null,
@@ -98,6 +115,122 @@ export class DelhiveryWebhookService extends EkartWebhookService {
         eventAt: fields.ctime ? new Date(fields.ctime) : null,
       },
     ];
+  }
+
+  override async processPayload(
+    body: any,
+  ): Promise<ProcessEkartWebhookResult> {
+    const fields = this.extractPayloadFields(body);
+    if (fields.rawStatus !== 'CANCELLED') return super.processPayload(body);
+
+    // Matched by AWB only: a late cancellation of an old waybill must not
+    // cancel an order that has since been booked again.
+    const { order, orderReturn } = await this.findMatchingOrder({
+      trackingId: fields.trackingId,
+    });
+    if (orderReturn) return super.processPayload(body);
+    if (!order || order.trackingNumber !== fields.trackingId) {
+      return {
+        success: true,
+        matched: false,
+        message: 'Cancellation ignored: no order uses this waybill',
+      };
+    }
+    return this.cancelOrderFromCourier(order, fields);
+  }
+
+  /**
+   * Mirrors an admin cancellation when the shipment was cancelled in Delhivery:
+   * status, stock, customer notification and refund of a captured payment.
+   */
+  private async cancelOrderFromCourier(
+    order: any,
+    fields: ReturnType<typeof this.extractPayloadFields>,
+  ): Promise<ProcessEkartWebhookResult> {
+    await this.trackingEventsService
+      ?.recordEvents(order.id, this.extractTrackingEvents(fields), {
+        source: 'WEBHOOK',
+        awb: fields.trackingId,
+        shipmentId: order.shiprocketShipmentId,
+      })
+      .catch((err: any) =>
+        this.logger.warn(`Failed to store cancellation event: ${err?.message}`),
+      );
+
+    // The conditional update is the claim: a webhook, a poll and an admin
+    // cancelling at the same time restock and refund only once.
+    const claimed = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.order.updateMany({
+        where: {
+          id: order.id,
+          trackingNumber: fields.trackingId,
+          orderStatus: { in: CANCELLABLE_STATUSES },
+        },
+        data: {
+          orderStatus: OrderStatusEnum.CANCELLED,
+          cancelledAt: fields.ctime ? new Date(fields.ctime) : new Date(),
+          cancelReason: 'Shipment cancelled by seller',
+        },
+      });
+      if (count === 0) return false;
+
+      const items = await tx.orderItem.findMany({
+        where: { orderId: order.id },
+      });
+      for (const item of items) {
+        const data = { stock: { increment: item.quantity } };
+        await tx.product.update({ where: { id: item.productId }, data });
+        if (item.variantId) {
+          await tx.productVariant.update({
+            where: { id: item.variantId },
+            data,
+          });
+        }
+      }
+      return true;
+    });
+
+    const result = {
+      success: true,
+      matched: true,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+    };
+    if (!claimed) {
+      return { ...result, duplicate: true, message: 'Nothing to cancel' };
+    }
+
+    this.logger.log(
+      `Order ${order.orderNumber} cancelled because its Delhivery shipment ${fields.trackingId} was cancelled.`,
+    );
+    this.notificationsService.notifyOrderStatusChange({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      userId: order.userId,
+      oldStatus: order.orderStatus,
+      newStatus: OrderStatusEnum.CANCELLED,
+    });
+
+    if (
+      order.paymentMethod !== PaymentMethodEnum.COD &&
+      order.paymentStatus === PaymentStatusEnum.COMPLETED
+    ) {
+      const refund = await this.paymentsService
+        ?.initiateRefundForOrder({
+          orderId: order.id,
+          reason: 'Shipment cancelled by seller',
+        })
+        .catch((err: any) => ({
+          refundInitiated: false,
+          message: err?.message || String(err),
+        }));
+      if (!refund?.refundInitiated) {
+        this.logger.error(
+          `Refund NOT initiated for cancelled order ${order.orderNumber}: ${refund?.message || 'payments service unavailable'}`,
+        );
+      }
+    }
+    return { ...result, message: 'Order cancelled' };
   }
 
   protected override async processReturnUpdate(

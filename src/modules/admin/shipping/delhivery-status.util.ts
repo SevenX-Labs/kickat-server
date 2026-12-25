@@ -9,10 +9,15 @@ import { parseProviderTimestamp } from './tracking-events.util';
  *
  * UD = forward, RT = return to origin, DL = terminal, PP/PU = reverse pickup
  * before/after collection, CN = cancelled reverse pickup.
+ *
+ * A forward shipment cancelled before collection has no status of its own: it
+ * is "Not Picked" with a remark such as "Order cancelled by merchant/shipper".
+ * "Not Picked" with any other remark is just a missed pickup.
  */
 export function mapDelhiveryStatus(
   status?: string | null,
   statusType?: string | null,
+  remark?: string | null,
 ): string | null {
   const raw = String(status ?? '').trim();
   if (!raw) return null;
@@ -39,7 +44,9 @@ export function mapDelhiveryStatus(
     case 'manifested':
       return 'MANIFESTED';
     case 'notpicked':
-      return 'NOT PICKED';
+      return /cancel/i.test(String(remark ?? ''))
+        ? 'CANCELLED'
+        : 'NOT PICKED';
     case 'intransit':
       return 'IN TRANSIT';
     case 'pending':

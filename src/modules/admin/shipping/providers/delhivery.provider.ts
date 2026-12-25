@@ -504,7 +504,7 @@ export class DelhiveryProvider implements ShippingProvider {
     const seen = new Set<string>();
     return scans
       .map((scan) => ({
-        label: mapDelhiveryStatus(scan.status, scan.type),
+        label: mapDelhiveryStatus(scan.status, scan.type, scan.note),
         at: delhiveryTimeMs(scan.at),
         location: scan.location || null,
         note: scan.note || null,
@@ -533,13 +533,24 @@ export class DelhiveryProvider implements ShippingProvider {
     const etd = delhiveryTimeMs(
       shipment?.ExpectedDeliveryDate || shipment?.PromisedDeliveryDate,
     );
+    const activities = this.toActivities(shipment);
+    // Later "not received from client" scans hide a cancellation in Status, so
+    // it has to be looked up in the history. It only counts while the parcel
+    // is still uncollected.
+    const cancelled =
+      mapDelhiveryStatus(shipment?.Status?.Status, 'UD') === 'NOT PICKED'
+        ? activities.find((a) => a.status === 'CANCELLED')
+        : undefined;
     return {
       awb: waybill,
-      activities: this.toActivities(shipment),
-      currentStatus: mapDelhiveryStatus(
-        shipment?.Status?.Status,
-        shipment?.Status?.StatusType,
-      ),
+      activities,
+      currentStatus: cancelled
+        ? 'CANCELLED'
+        : mapDelhiveryStatus(
+            shipment?.Status?.Status,
+            shipment?.Status?.StatusType,
+            shipment?.Status?.Instructions,
+          ),
       etd: etd ? new Date(etd).toISOString() : null,
       trackUrl: buildCourierTrackingUrl('Delhivery', waybill),
       latestStatusPayload: shipment?.Status
@@ -547,7 +558,15 @@ export class DelhiveryProvider implements ShippingProvider {
             Shipment: {
               AWB: waybill,
               ReferenceNo: shipment.ReferenceNo,
-              Status: shipment.Status,
+              Status: cancelled
+                ? {
+                    Status: 'Not Picked',
+                    StatusType: 'UD',
+                    StatusDateTime: cancelled.date,
+                    StatusLocation: cancelled.location,
+                    Instructions: cancelled.activity,
+                  }
+                : shipment.Status,
             },
           }
         : null,

@@ -36,6 +36,15 @@ describe('mapDelhiveryStatus', () => {
   });
 });
 
+it('tells a cancelled shipment from a missed pickup', () => {
+  expect(
+    mapDelhiveryStatus('Not Picked', 'UD', 'Order cancelled by merchant/shipper'),
+  ).toBe('CANCELLED');
+  expect(
+    mapDelhiveryStatus('Not Picked', 'UD', 'Shipment not received from client'),
+  ).toBe('NOT PICKED');
+});
+
 describe('DelhiveryProvider over HTTP', () => {
   let server: http.Server;
   let provider: DelhiveryProvider;
@@ -201,6 +210,31 @@ describe('DelhiveryProvider over HTTP', () => {
     });
   });
 
+  it('finds a cancellation hidden behind a later not-received scan', async () => {
+    const scan = (StatusDateTime: string, Instructions: string) => ({
+      ScanDetail: { Scan: 'Not Picked', ScanType: 'UD', StatusDateTime, Instructions },
+    });
+    const shipment: any = {
+      ReferenceNo: 'ORD-1',
+      Status: {
+        Status: 'Not Picked',
+        StatusType: 'UD',
+        StatusDateTime: '2026-12-25T19:01:24.936',
+        Instructions: 'Shipment not received from client',
+      },
+      Scans: [scan('2026-12-25T19:01:20', 'Order cancelled by merchant/shipper')],
+    };
+    routes['/api/v1/packages/json'] = { ShipmentData: [{ Shipment: shipment }] };
+    const res = await provider.getShipmentTrackingByAwb('1');
+    expect(res.currentStatus).toBe('CANCELLED');
+    expect(res.latestStatusPayload.Shipment.Status.Instructions).toMatch(/cancelled/);
+
+    shipment.Scans = [scan('2026-12-25T19:01:20', 'Pickup rescheduled')];
+    expect((await provider.getShipmentTrackingByAwb('1')).currentStatus).toBe(
+      'NOT PICKED',
+    );
+  });
+
   it('treats a waybill without data as not scanned yet', async () => {
     routes['/api/v1/packages/json'] = { Error: 'Data does not exists' };
     expect((await provider.getShipmentTrackingByAwb('1')).activities).toEqual([]);
@@ -298,6 +332,58 @@ describe('DelhiveryWebhookService', () => {
     const data = prisma.order.update.mock.calls[0][0].data;
     expect(data.orderStatus).toBe(OrderStatusEnum.RTO_DELIVERED);
     expect(data.paymentStatus).toBeUndefined();
+  });
+
+  describe('shipment cancelled in Delhivery', () => {
+    const cancelled = payload('Not Picked', 'UD');
+    cancelled.Shipment.Status.Instructions = 'Order cancelled by merchant/shipper';
+
+    async function run(claimCount: number, body: any = cancelled) {
+      const ctx = setup(OrderStatusEnum.SHIPPED);
+      Object.assign(await ctx.prisma.order.findUnique(), {
+        paymentMethod: 'UPI',
+        paymentStatus: 'COMPLETED',
+      });
+      ctx.events.recordEvents.mockResolvedValue(1);
+      ctx.prisma.order.updateMany = jest.fn().mockResolvedValue({ count: claimCount });
+      ctx.prisma.orderItem = {
+        findMany: jest.fn().mockResolvedValue([{ productId: 'p1', variantId: null, quantity: 2 }]),
+      };
+      ctx.prisma.product = { update: jest.fn() };
+      const payments: any = {
+        initiateRefundForOrder: jest.fn().mockResolvedValue({ refundInitiated: true }),
+      };
+      const service = new DelhiveryWebhookService(
+        ctx.prisma, config({}), ctx.notifications, ctx.events, payments,
+      );
+      await service.processPayload(body);
+      return { ...ctx, payments };
+    }
+
+    it('cancels, restocks, notifies and refunds', async () => {
+      const { prisma, notifications, payments } = await run(1);
+      expect(prisma.order.updateMany.mock.calls[0][0].data.orderStatus).toBe('CANCELLED');
+      expect(prisma.product.update).toHaveBeenCalledWith({
+        where: { id: 'p1' },
+        data: { stock: { increment: 2 } },
+      });
+      expect(notifications.notifyOrderStatusChange).toHaveBeenCalledTimes(1);
+      expect(payments.initiateRefundForOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('does nothing twice when the order was already cancelled', async () => {
+      const { prisma, notifications, payments } = await run(0);
+      expect(prisma.product.update).not.toHaveBeenCalled();
+      expect(notifications.notifyOrderStatusChange).not.toHaveBeenCalled();
+      expect(payments.initiateRefundForOrder).not.toHaveBeenCalled();
+    });
+
+    it('ignores an old waybill of a rebooked order', async () => {
+      const { prisma } = await run(1, {
+        Shipment: { ...cancelled.Shipment, AWB: 'OLD' },
+      });
+      expect(prisma.order.updateMany).not.toHaveBeenCalled();
+    });
   });
 
   it('refunds a prepaid RTO while the payment is still COMPLETED', async () => {

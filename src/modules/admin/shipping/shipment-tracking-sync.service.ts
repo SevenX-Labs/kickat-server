@@ -49,7 +49,7 @@ const FORWARD_RANK: Partial<Record<OrderStatusEnum, number>> = {
  * in-transit orders and stores the scans through the same persistence path
  * the webhook uses. Cancellation and RTO transitions stay with the webhook
  * pipeline, which owns their refund and stock side effects; providers that
- * return `latestStatusPayload` have their RTO scans fed through it.
+ * return `latestStatusPayload` have RTO and cancellation fed through it.
  */
 @Injectable()
 export class ShipmentTrackingSyncService {
@@ -195,7 +195,9 @@ export class ShipmentTrackingSyncService {
     if (
       this.delhiveryWebhook &&
       result.latestStatusPayload &&
-      events.some((e) => e.stage.startsWith('RTO_'))
+      events.some(
+        (e) => e.stage.startsWith('RTO_') || e.stage === 'CANCELLED',
+      )
     ) {
       await this.delhiveryWebhook.processPayload(result.latestStatusPayload);
     }
@@ -302,7 +304,7 @@ export class ShipmentTrackingSyncService {
     return target;
   }
 
-  @Cron(CronExpression.EVERY_30_MINUTES)
+  @Cron(CronExpression.EVERY_10_MINUTES)
   async handleInTransitTrackingSync() {
     if (this.isRunning) return { processed: 0, newEvents: 0 };
     this.isRunning = true;
