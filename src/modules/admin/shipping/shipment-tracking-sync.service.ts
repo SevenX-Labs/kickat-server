@@ -77,7 +77,10 @@ export class ShipmentTrackingSyncService {
    * courier call per order every two minutes, and never delays or fails the
    * page because the courier is slow; a late result is still stored.
    */
-  async refreshIfStale(identifier: string): Promise<void> {
+  async refreshIfStale(
+    identifier: string,
+    options?: { force?: boolean },
+  ): Promise<void> {
     try {
       const order = await this.prisma.order.findFirst({
         where: {
@@ -95,7 +98,12 @@ export class ShipmentTrackingSyncService {
 
       const now = Date.now();
       const interval = ShipmentTrackingSyncService.REFRESH_INTERVAL_MS;
-      if (now - (this.lastRefresh.get(order.id) ?? 0) < interval) return;
+      if (
+        !options?.force &&
+        now - (this.lastRefresh.get(order.id) ?? 0) < interval
+      ) {
+        return;
+      }
       for (const [id, at] of this.lastRefresh) {
         if (now - at >= interval) this.lastRefresh.delete(id);
       }

@@ -537,10 +537,16 @@ export class DelhiveryProvider implements ShippingProvider {
     // Later "not received from client" scans hide a cancellation in Status, so
     // it has to be looked up in the history. It only counts while the parcel
     // is still uncollected.
-    const cancelled =
-      mapDelhiveryStatus(shipment?.Status?.Status, 'UD') === 'NOT PICKED'
-        ? activities.find((a) => a.status === 'CANCELLED')
-        : undefined;
+    const topStatus = mapDelhiveryStatus(
+      shipment?.Status?.Status,
+      shipment?.Status?.StatusType,
+      shipment?.Status?.Instructions,
+    );
+    const isTerminal =
+      topStatus === 'DELIVERED' || topStatus === 'RTO DELIVERED';
+    const cancelled = !isTerminal
+      ? activities.find((a) => a.status === 'CANCELLED')
+      : undefined;
     return {
       awb: waybill,
       activities,

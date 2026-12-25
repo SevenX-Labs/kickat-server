@@ -42,7 +42,7 @@ export class ShippingController {
    */
   @Get(':id/tracking')
   async getShipmentTracking(@Param('id') id: string) {
-    await this.trackingSync?.refreshIfStale(id);
+    await this.trackingSync?.refreshIfStale(id, { force: true });
     return this.shippingService.getShipmentTracking(id);
   }
 
