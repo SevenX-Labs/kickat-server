@@ -163,6 +163,11 @@ export class ShippingService {
     }
   }
 
+  /** Warehouse name registered with the courier, for display in admin. */
+  private getWarehouseName(): string {
+    return this.resolveConfiguredPickupLocation() || 'KickAt Warehouse';
+  }
+
   /**
    * Resolves the configured warehouse pickup location name for the active shipping provider.
    */
@@ -478,6 +483,7 @@ export class ShippingService {
         ),
         customer: order.user,
         shippingAddress: order.address,
+        pickupLocation: this.getWarehouseName(),
         itemsCount,
         packageItems: order.items,
         deliverySlot: order.deliverySlot || 'Standard Delivery',
@@ -547,7 +553,7 @@ export class ShippingService {
             rawStatus: "AWB_ASSIGNED",
             stage: "SHIPPED",
             description: `Assigned to ${dto.courierPartner} (AWB: ${finalAwb})`,
-            location: dto.pickupLocation || "Kickat Central Warehouse, Mumbai",
+            location: dto.pickupLocation || this.getWarehouseName(),
             eventAt: new Date(),
           },
         ],
@@ -576,7 +582,7 @@ export class ShippingService {
           updated.trackingNumber,
         ),
         pickupLocation:
-          dto.pickupLocation || 'Kickat Central Warehouse, Mumbai',
+          dto.pickupLocation || this.getWarehouseName(),
         assignedAt: new Date().toISOString(),
       },
     };
@@ -705,7 +711,12 @@ export class ShippingService {
         status: order.orderStatus,
         currentStatus: order.orderStatus,
         isRTO,
-        origin: 'Kickat Central Warehouse, Mumbai, Maharashtra',
+        origin: [
+          this.getWarehouseName(),
+          this.resolveConfiguredPickupPincode(),
+        ]
+          .filter(Boolean)
+          .join(' - '),
         destination: `${order.address?.city || 'Destination'}, ${order.address?.state || ''} - ${order.address?.pincode || ''}`,
         estimatedDelivery:
           order.estimatedDelivery ||

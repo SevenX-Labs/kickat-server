@@ -786,7 +786,7 @@ export class OrdersService {
       cancellable: this.isCancellable(order),
       cancellationBlockedReason: this.getCancellationBlockedReason(order),
       cancellationReasons: CANCELLATION_REASON_OPTIONS,
-      origin: 'Kickat Central Warehouse, Mumbai, Maharashtra',
+      origin: 'KickAt Warehouse',
       destination: order.address
         ? `${order.address.city || ''}, ${order.address.state || ''} ${order.address.pincode || ''}`.trim()
         : 'Customer Address',
