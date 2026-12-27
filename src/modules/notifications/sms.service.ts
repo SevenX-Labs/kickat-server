@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { maskPhone } from '../../common/utils/private-data.util';
 
 @Injectable()
 export class SmsService {
@@ -13,7 +14,7 @@ export class SmsService {
     templateCode?: string;
     providerMessageId?: string;
   }) {
-    this.logger.log(`[SMS DISPATCH] To: ${params.recipient} | Message: ${params.message}`);
+    this.logger.log(`[SMS DISPATCH] To: ${maskPhone(params.recipient)}`);
     const providerMessageId = params.providerMessageId || `msg_sms_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
     try {

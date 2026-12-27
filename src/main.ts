@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import compression from 'compression';
 import express, { json, urlencoded } from 'express';
 import * as path from 'path';
+import { PrivateLogger } from './common/logging/private-logger';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { isOriginAllowed, parseOriginList } from './common/utils/cors.util';
 
@@ -64,13 +65,15 @@ function validateEnvironment(logger: Logger, isProduction: boolean) {
 }
 
 async function bootstrap() {
+  const privateLogger = new PrivateLogger();
+  Logger.overrideLogger(privateLogger);
   const logger = new Logger('Bootstrap');
   const isProduction = process.env.NODE_ENV === 'production';
 
   // Validate environment variables and enforce production security criteria
   validateEnvironment(logger, isProduction);
 
-  const app = await NestFactory.create(AppModule, { rawBody: true });
+  const app = await NestFactory.create(AppModule, { rawBody: true, logger: privateLogger });
 
   // Enable trust proxy when behind reverse proxy (Nginx / ALB / Cloudflare)
   const expressApp = app.getHttpAdapter().getInstance();

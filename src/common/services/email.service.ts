@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { maskEmail } from '../utils/private-data.util';
 
 @Injectable()
 export class EmailService {
@@ -38,8 +39,6 @@ export class EmailService {
       </div>
     `;
 
-    this.logger.log(`[EMAIL OTP GENERATED] To: ${toEmail} | OTP: ${otp}`);
-
     if (!resendApiKey) {
       this.logger.error('[RESEND OTP ERROR] RESEND_API_KEY is missing in environment variables.');
       return false;
@@ -64,14 +63,14 @@ export class EmailService {
 
       const resData: any = await response.json();
       if (response.ok && resData?.id) {
-        this.logger.log(`[RESEND OTP SUCCESS] MessageId: ${resData.id} to ${toEmail}`);
+        this.logger.log(`[RESEND OTP SUCCESS] MessageId: ${resData.id} to ${maskEmail(toEmail)}`);
         return true;
       } else {
-        this.logger.error(`[RESEND OTP ERROR] Failed to send OTP to ${toEmail}:`, resData);
+        this.logger.error(`[RESEND OTP ERROR] Failed to send OTP to ${maskEmail(toEmail)}:`, resData);
         return false;
       }
     } catch (error: any) {
-      this.logger.error(`[RESEND OTP EXCEPTION] Failed sending to ${toEmail}:`, error);
+      this.logger.error(`[RESEND OTP EXCEPTION] Failed sending to ${maskEmail(toEmail)}:`, error);
       return false;
     }
   }

@@ -320,9 +320,7 @@ export class AuthService {
       },
     });
 
-    this.logger.log(
-      `[ADMIN OTP SENT] Admin: ${admin.adminId} (${admin.email}) | OTP: ${otp}`,
-    );
+    this.logger.log(`[ADMIN OTP SENT] Admin: ${admin.adminId}`);
 
     void Promise.resolve(this.emailService.sendOtpEmail(admin.email, otp)).catch((err) => {
       this.logger.error(`[ADMIN OTP BG ERROR] Failed sending OTP email: ${err?.message || err}`);

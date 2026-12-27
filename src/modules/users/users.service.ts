@@ -6,6 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { maskEmail, maskPhone } from '../../common/utils/private-data.util';
 import { sanitizeProductForCustomer } from '../../common/utils/pricing.util';
 import { EmailService, OtpService, OtpSmsService } from '../../common';
 import { ConfigService } from '@nestjs/config';
@@ -116,18 +117,6 @@ export class UsersService {
     };
   }
 
-  private maskEmail(email: string): string {
-    const [local, domain] = email.split('@');
-    if (!domain) return '***';
-    const maskedLocal = local.length > 2 ? `${local[0]}***${local.slice(-1)}` : `${local[0]}***`;
-    return `${maskedLocal}@${domain}`;
-  }
-
-  private maskPhone(phone: string): string {
-    if (phone.length <= 4) return '***';
-    return `${phone.slice(0, 3)}****${phone.slice(-4)}`;
-  }
-
   /**
    * POST /users/email/send-verification
    */
@@ -161,9 +150,9 @@ export class UsersService {
     const otp = await this.otpService.create(email, OtpType.EMAIL);
 
     // Asynchronously send email in background (non-blocking for client)
-    this.logger.log(`[EMAIL VERIFICATION OTP SENT] Dispatched to ${this.maskEmail(email)}`);
+    this.logger.log(`[EMAIL VERIFICATION OTP SENT] Dispatched to ${maskEmail(email)}`);
     void Promise.resolve(this.emailService.sendOtpEmail(email, otp)).catch((err) => {
-      this.logger.error(`[EMAIL OTP BG ERROR] Failed to send email to ${email}: ${err?.message || err}`);
+      this.logger.error(`[EMAIL OTP BG ERROR] Failed to send email to ${maskEmail(email)}: ${err?.message || err}`);
     });
 
     return {
@@ -264,9 +253,9 @@ export class UsersService {
     const otp = await this.otpService.create(phone, OtpType.SMS);
 
     // Asynchronously dispatch mobile SMS OTP in the background (non-blocking for client)
-    this.logger.log(`[MOBILE VERIFICATION OTP SENT] Dispatched to ${this.maskPhone(phone)}`);
+    this.logger.log(`[MOBILE VERIFICATION OTP SENT] Dispatched to ${maskPhone(phone)}`);
     void Promise.resolve(this.otpSmsService?.sendOtpSms(phone, otp)).catch((err) => {
-      this.logger.error(`[OTP SMS BG ERROR] Failed to send SMS to ${phone}: ${err?.message || err}`);
+      this.logger.error(`[OTP SMS BG ERROR] Failed to send SMS to ${maskPhone(phone)}: ${err?.message || err}`);
     });
 
     return {

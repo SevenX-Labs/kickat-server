@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { maskPhone } from '../utils/private-data.util';
 
 export interface SendOtpSmsResult {
   success: boolean;
@@ -34,22 +35,22 @@ export class OtpSmsService {
     const cleanPhone = phone.replace(/\D/g, '').slice(-10);
 
     if (!cleanPhone || cleanPhone.length !== 10) {
-      this.logger.warn(`[OTP SMS WARN] Invalid Indian phone number format: "${phone}"`);
+      this.logger.warn(`[OTP SMS WARN] Invalid Indian phone number format: ${maskPhone(phone)}`);
       return {
         success: false,
         message: 'Invalid 10-digit phone number format',
       };
     }
 
-    this.logger.log(`[MOBILE OTP DISPATCH] Dispatching OTP to: ${cleanPhone}`);
+    this.logger.log(`[MOBILE OTP DISPATCH] Dispatching OTP to: ${maskPhone(cleanPhone)}`);
 
     if (!apiKey) {
       this.logger.warn(
-        '[OTP SMS DEV] OTP_API_KEY is not configured in environment variables. OTP logged locally in development.',
+        '[OTP SMS DEV] OTP_API_KEY is not configured in environment variables. No SMS was sent.',
       );
       return {
         success: true,
-        message: 'OTP_API_KEY not configured; logged locally for development',
+        message: 'OTP_API_KEY not configured; no SMS was sent',
       };
     }
 
@@ -78,7 +79,7 @@ export class OtpSmsService {
       if (response.ok && resData?.success !== false) {
         const txnId = resData?.transaction_id || resData?.data?.id || 'TXN_OK';
         this.logger.log(
-          `[OTP SMS SUCCESS] SMS dispatched to ${cleanPhone} | TxnId: ${txnId}`,
+          `[OTP SMS SUCCESS] SMS dispatched to ${maskPhone(cleanPhone)} | TxnId: ${txnId}`,
         );
         return {
           success: true,
@@ -88,7 +89,7 @@ export class OtpSmsService {
       }
 
       this.logger.warn(
-        `[OTP SMS GATEWAY NOTICE] Gateway returned status=${response.status} for ${cleanPhone}: ${resData?.message || resData?.error_code || JSON.stringify(resData)}`,
+        `[OTP SMS GATEWAY NOTICE] Gateway returned status=${response.status} for ${maskPhone(cleanPhone)}: ${resData?.error_code || resData?.message || 'no reason given'}`,
       );
 
       return {
@@ -99,7 +100,7 @@ export class OtpSmsService {
       };
     } catch (error: any) {
       this.logger.error(
-        `[OTP SMS ERROR] Failed to dispatch OTP to ${cleanPhone}: ${error?.message || error}`,
+        `[OTP SMS ERROR] Failed to dispatch OTP to ${maskPhone(cleanPhone)}: ${error?.message || error}`,
         error?.stack,
       );
       return {

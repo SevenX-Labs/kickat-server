@@ -29,7 +29,7 @@ describe('OtpSmsService', () => {
 
     const res = await service.sendOtpSms('9876543210', '123456');
     expect(res.success).toBe(true);
-    expect(res.message).toContain('logged locally for development');
+    expect(res.message).toContain('no SMS was sent');
   });
 
   it('should dispatch OTP successfully via Nexus Gateway', async () => {

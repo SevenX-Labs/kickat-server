@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
+import { maskEmail } from '../../common/utils/private-data.util';
 
 @Injectable()
 export class EmailService {
@@ -18,7 +19,7 @@ export class EmailService {
     templateCode?: string;
     providerMessageId?: string;
   }) {
-    this.logger.log(`[EMAIL DISPATCH] To: ${params.recipient} | Subject: ${params.subject}`);
+    this.logger.log(`[EMAIL DISPATCH] To: ${maskEmail(params.recipient)} | Subject: ${params.subject}`);
     const providerMessageId =
       params.providerMessageId ||
       `msg_email_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -68,14 +69,14 @@ export class EmailService {
 
         const resData: any = await response.json();
         if (response.ok && resData?.id) {
-          this.logger.log(`[RESEND EMAIL SUCCESS] MessageId: ${resData.id} to ${params.recipient}`);
+          this.logger.log(`[RESEND EMAIL SUCCESS] MessageId: ${resData.id} to ${maskEmail(params.recipient)}`);
         } else {
-          this.logger.error(`[RESEND EMAIL ERROR] Failed to send to ${params.recipient}:`, resData);
+          this.logger.error(`[RESEND EMAIL ERROR] Failed to send to ${maskEmail(params.recipient)}:`, resData);
           status = 'FAILED';
           errorMessage = resData?.message || JSON.stringify(resData);
         }
       } catch (err: any) {
-        this.logger.error(`[RESEND EMAIL ERROR] Exception sending to ${params.recipient}:`, err);
+        this.logger.error(`[RESEND EMAIL ERROR] Exception sending to ${maskEmail(params.recipient)}:`, err);
         status = 'FAILED';
         errorMessage = err instanceof Error ? err.message : 'Send error';
       }

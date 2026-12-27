@@ -19,6 +19,7 @@ import { LogoutAllDto } from './dto/logout-all.dto';
 import { OtpType, User } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import { maskEmail, maskPhone } from '../../common/utils/private-data.util';
 import { ipForLimits } from '../../common/utils/client-ip.util';
 import { tooManyRequests } from '../../common/utils/too-many-requests.util';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -67,9 +68,9 @@ export class AuthService {
     const otp = await this.otpService.create(phone, OtpType.SMS);
 
     // Asynchronously dispatch mobile SMS OTP in the background (non-blocking for client)
-    this.logger.log(`[MOBILE OTP SENT] To: ${phone} | OTP: ${otp}`);
+    this.logger.log(`[MOBILE OTP SENT] To: ${maskPhone(phone)}`);
     void Promise.resolve(this.otpSmsService?.sendOtpSms(phone, otp)).catch((err) => {
-      this.logger.error(`[OTP SMS BG ERROR] Failed to send SMS to ${phone}: ${err?.message || err}`);
+      this.logger.error(`[OTP SMS BG ERROR] Failed to send SMS to ${maskPhone(phone)}: ${err?.message || err}`);
     });
 
     return {
@@ -121,7 +122,7 @@ export class AuthService {
 
     // Asynchronously send email in background (non-blocking for client)
     void Promise.resolve(this.emailService.sendOtpEmail(email, otp)).catch((err) => {
-      this.logger.error(`[EMAIL OTP BG ERROR] Failed to send email to ${email}: ${err?.message || err}`);
+      this.logger.error(`[EMAIL OTP BG ERROR] Failed to send email to ${maskEmail(email)}: ${err?.message || err}`);
     });
 
     return {
