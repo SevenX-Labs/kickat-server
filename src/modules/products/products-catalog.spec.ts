@@ -40,3 +40,21 @@ describe('GET /products/catalog', () => {
     expect(version).toMatch(/^[0-9a-f]{12}$/);
   });
 });
+
+describe('GET /products/catalog/details', () => {
+  it('gives active products as a guest sees them, one page at a time', async () => {
+    const product = { ...row, vipPrice: 400, variants: [{ ...row.variants[0], vipPrice: 390 }], media: [] };
+    const prisma: any = {
+      product: { findMany: jest.fn().mockResolvedValue([product]), count: jest.fn().mockResolvedValue(51) },
+    };
+    const service = new ProductsService(prisma, {} as any);
+
+    const answer = await service.getCatalogDetails({ page: 2, limit: 50 });
+
+    const query = prisma.product.findMany.mock.calls[0][0];
+    expect(query).toMatchObject({ where: { deletedAt: null, status: 'ACTIVE' }, skip: 50, take: 50 });
+    expect(answer.meta).toEqual({ total: 51, page: 2, limit: 50, totalPages: 2 });
+    expect(answer.products).toHaveLength(1);
+    expect(JSON.stringify(answer)).not.toMatch(/400|390/);
+  });
+});

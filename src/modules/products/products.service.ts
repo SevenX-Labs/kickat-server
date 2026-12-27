@@ -22,6 +22,13 @@ const UUID_V4_REGEX =
 /** Decides the order of products that are otherwise equal, so pages never overlap */
 const NEWEST_FIRST = [{ createdAt: 'desc' }, { id: 'asc' }] as const;
 
+/** What a product page needs */
+const PRODUCT_DETAILS = {
+  category: true,
+  variants: true,
+  media: { orderBy: { order: 'asc' } },
+} as const;
+
 const CATALOG_CACHE_SECONDS = 300;
 
 const CATALOG_VARIANT_FIELDS = {
@@ -192,6 +199,30 @@ export class ProductsService {
   }
 
   /**
+   * GET /products/catalog/details
+   * The same as GET /products/:id for many products at once, always as a guest sees them.
+   * The website makes all its product pages with this.
+   */
+  async getCatalogDetails({ page = 1, limit = 50 }: { page?: number; limit?: number }) {
+    const where = { deletedAt: null, status: 'ACTIVE' } as const;
+    const [products, total] = await Promise.all([
+      this.prisma.product.findMany({
+        where,
+        orderBy: [...NEWEST_FIRST],
+        skip: (page - 1) * limit,
+        take: limit,
+        include: PRODUCT_DETAILS,
+      }),
+      this.prisma.product.count({ where }),
+    ]);
+    return {
+      success: true,
+      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      products: sanitizeProductsForCustomer(products, false),
+    };
+  }
+
+  /**
    * GET /products/:idOrSlug
    */
   async getProductById(idOrSlug: string, isVip: boolean = false) {
@@ -210,11 +241,7 @@ export class ProductsService {
 
     const product = await this.prisma.product.findFirst({
       where: this.buildProductLookupWhere(idOrSlug),
-      include: {
-        category: true,
-        variants: true,
-        media: { orderBy: { order: 'asc' } },
-      },
+      include: PRODUCT_DETAILS,
     });
 
     if (!product) {
@@ -362,13 +389,14 @@ export class ProductsService {
     const related = await this.prisma.product.findMany({
       where: {
         deletedAt: null,
+        status: 'ACTIVE',
         NOT: { id: target.id },
         OR: [
           { categoryId: target.categoryId },
           ...(target.petSpecies ? [{ petSpecies: target.petSpecies }] : []),
         ],
       },
-      orderBy: { rating: 'desc' },
+      orderBy: [{ rating: 'desc' }, ...NEWEST_FIRST],
       take: limit,
     });
 

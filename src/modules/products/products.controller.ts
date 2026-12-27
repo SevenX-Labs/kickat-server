@@ -3,6 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { CurrentUser, OptionalJwtAuthGuard } from '../../common';
 import { ProductsService } from './products.service';
 import { ProductsQueryDto } from './dto/products-query.dto';
+import { CatalogDetailsQueryDto } from './dto/catalog-details-query.dto';
 import { ProductIdParamDto } from './dto/product-id-param.dto';
 import { ProductRelatedQueryDto } from './dto/product-related-query.dto';
 import { ProductReviewsQueryDto } from './dto/product-reviews-query.dto';
@@ -40,6 +41,15 @@ export class ProductsController {
   @Get('catalog')
   async getCatalog() {
     return this.productsService.getCatalog();
+  }
+
+  /**
+   * GET /products/catalog/details?page=&limit= (30 req / min / guest)
+   */
+  @Throttle({ products: { limit: 30, ttl: 60000 } })
+  @Get('catalog/details')
+  async getCatalogDetails(@Query() query: CatalogDetailsQueryDto) {
+    return this.productsService.getCatalogDetails(query);
   }
 
   /**
