@@ -21,6 +21,7 @@ import { clientIp } from '../../../common/utils/client-ip.util';
 import { generateOtp } from '../../../common/utils/otp.util';
 import { Request } from 'express';
 
+import { AdminAuthLimits } from './admin-auth-limits.service';
 import { AdminLoginDto } from './dto/admin-login.dto';
 import { AdminForgotPasswordDto } from './dto/admin-forgot-password.dto';
 import { AdminVerifyOtpDto } from './dto/admin-verify-otp.dto';
@@ -37,6 +38,9 @@ interface AdminJwtPayload {
   rememberMe?: boolean;
 }
 
+/** Not lower than what one stranger may guess, or they could use up the real admin's code */
+const MAX_GUESSES_PER_CODE = 10;
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -46,6 +50,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly emailService: EmailService,
+    private readonly limits: AdminAuthLimits,
   ) {}
 
   private hashToken(token: string): string {
@@ -85,6 +90,8 @@ export class AuthService {
       where: { adminId: dto.adminId },
     });
 
+    await this.limits.count('login', dto.adminId, admin, req);
+
     if (!admin) {
       throw new UnauthorizedException('Wrong credentials');
     }
@@ -97,6 +104,8 @@ export class AuthService {
     if (!admin.isActive || admin.isBlocked) {
       throw new ForbiddenException('Account is blocked or inactive');
     }
+
+    await this.limits.forgive('login', dto.adminId, req);
 
     const payload = {
       sub: admin.id,
@@ -283,29 +292,15 @@ export class AuthService {
   /**
    * POST /api/v1/admin/auth/forgot-password
    */
-  async forgotPassword(dto: AdminForgotPasswordDto) {
+  async forgotPassword(dto: AdminForgotPasswordDto, req: Request) {
     const admin = await this.prisma.admin.findUnique({
       where: { adminId: dto.adminId },
     });
 
+    await this.limits.count('reset-code', dto.adminId, admin, req);
+
     if (!admin) {
       throw new NotFoundException('adminId not found');
-    }
-
-    // Rate limit: max 3 per hour per adminId
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-    const recentOtpCount = await this.prisma.adminResetToken.count({
-      where: {
-        adminId: admin.id,
-        createdAt: { gte: oneHourAgo },
-      },
-    });
-
-    if (recentOtpCount >= 3) {
-      throw new HttpException(
-        'Rate limit exceeded — max 3 per hour per adminId',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
     }
 
     const otp = generateOtp();
@@ -335,34 +330,15 @@ export class AuthService {
   /**
    * POST /api/v1/admin/auth/verify-reset-otp
    */
-  async verifyResetOtp(dto: AdminVerifyOtpDto) {
+  async verifyResetOtp(dto: AdminVerifyOtpDto, req: Request) {
     const admin = await this.prisma.admin.findUnique({
       where: { adminId: dto.adminId },
     });
 
+    await this.limits.count('reset-guess', dto.adminId, admin, req);
+
     if (!admin) {
       throw new UnauthorizedException('Wrong or expired OTP');
-    }
-
-    // Rate limit: max 5 attempts per hour per adminId
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-    const recentAttemptsRecords = await this.prisma.adminResetToken.findMany({
-      where: {
-        adminId: admin.id,
-        createdAt: { gte: oneHourAgo },
-      },
-    });
-
-    const totalAttempts = recentAttemptsRecords.reduce(
-      (sum, r) => sum + r.attempts,
-      0,
-    );
-
-    if (totalAttempts >= 5) {
-      throw new HttpException(
-        'Too many attempts — max 5 per hour',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
     }
 
     const latestTokenRecord = await this.prisma.adminResetToken.findFirst({
@@ -378,13 +354,19 @@ export class AuthService {
       throw new UnauthorizedException('Wrong or expired OTP');
     }
 
-    const isOtpValid = await this.verifyOtpHash(dto.otp, latestTokenRecord.otpHash);
+    // Counted in the database before the check, so this also holds while Redis is down
+    const guess = await this.prisma.adminResetToken.updateMany({
+      where: { id: latestTokenRecord.id, attempts: { lt: MAX_GUESSES_PER_CODE } },
+      data: { attempts: { increment: 1 } },
+    });
+    if (guess.count === 0) {
+      throw new HttpException(
+        'Too many wrong codes. Please request a new code.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
 
-    if (!isOtpValid) {
-      await this.prisma.adminResetToken.update({
-        where: { id: latestTokenRecord.id },
-        data: { attempts: latestTokenRecord.attempts + 1 },
-      });
+    if (!(await this.verifyOtpHash(dto.otp, latestTokenRecord.otpHash))) {
       throw new UnauthorizedException('Wrong or expired OTP');
     }
 
@@ -410,7 +392,9 @@ export class AuthService {
   /**
    * POST /api/v1/admin/auth/reset-password
    */
-  async resetPassword(dto: AdminResetPasswordDto) {
+  async resetPassword(dto: AdminResetPasswordDto, req: Request) {
+    await this.limits.countNewPassword(req);
+
     if (dto.newPassword !== dto.confirmPassword) {
       throw new BadRequestException('passwords do not match');
     }

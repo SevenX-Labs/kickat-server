@@ -33,4 +33,9 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
       timeToBlockExpire: isBlocked ? hit.secondsLeft : 0,
     };
   }
+
+  async reset(key: string, throttlerName: string): Promise<void> {
+    this.memory.delete(key, throttlerName);
+    await this.redis.del(`kickat:throttle:${throttlerName}:${key}`);
+  }
 }

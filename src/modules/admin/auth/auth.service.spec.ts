@@ -9,6 +9,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { AdminAuthLimits } from './admin-auth-limits.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -56,6 +57,7 @@ describe('Admin AuthService', () => {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     $transaction: jest.fn((promises) => Promise.all(promises)),
   };
@@ -79,6 +81,13 @@ describe('Admin AuthService', () => {
     }),
   };
 
+  const mockLimits = {
+    count: jest.fn().mockResolvedValue(undefined),
+    countNewPassword: jest.fn().mockResolvedValue(undefined),
+    forgive: jest.fn().mockResolvedValue(undefined),
+  };
+  const req = { headers: {}, socket: { remoteAddress: '1.2.3.4' } } as any;
+
   const mockEmailService = {
     sendOtpEmail: jest.fn().mockResolvedValue(true),
   };
@@ -91,6 +100,7 @@ describe('Admin AuthService', () => {
         { provide: JwtService, useValue: mockJwtService },
         { provide: ConfigService, useValue: mockConfigService },
         { provide: EmailService, useValue: mockEmailService },
+        { provide: AdminAuthLimits, useValue: mockLimits },
       ],
     }).compile();
 
@@ -103,6 +113,16 @@ describe('Admin AuthService', () => {
   });
 
   describe('login', () => {
+    it('does not check the password when the limit is reached', async () => {
+      mockPrismaService.admin.findUnique.mockResolvedValue(mockAdmin);
+      mockLimits.count.mockRejectedValueOnce(new HttpException('wait', 429));
+
+      await expect(
+        service.login({ adminId: 'admin', password: 'password123' }, req),
+      ).rejects.toThrow('wait');
+      expect(bcrypt.compare).not.toHaveBeenCalled();
+    });
+
     it('should throw UnauthorizedException if admin is not found', async () => {
       mockPrismaService.admin.findUnique.mockResolvedValue(null);
 
@@ -181,17 +201,17 @@ describe('Admin AuthService', () => {
       mockPrismaService.admin.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.forgotPassword({ adminId: 'unknown' }),
+        service.forgotPassword({ adminId: 'unknown' }, req),
       ).rejects.toThrow(NotFoundException);
     });
 
-    it('should throw 429 HttpException if rate limit is exceeded (>3 per hour)', async () => {
+    it('sends nothing when the limit is reached', async () => {
       mockPrismaService.admin.findUnique.mockResolvedValue(mockAdmin);
-      mockPrismaService.adminResetToken.count.mockResolvedValue(3);
+      mockLimits.count.mockRejectedValueOnce(new HttpException('wait', 429));
 
-      await expect(
-        service.forgotPassword({ adminId: 'admin' }),
-      ).rejects.toThrow(HttpException);
+      await expect(service.forgotPassword({ adminId: 'admin' }, req)).rejects.toThrow('wait');
+      expect(mockLimits.count).toHaveBeenCalledWith('reset-code', 'admin', mockAdmin, req);
+      expect(mockEmailService.sendOtpEmail).not.toHaveBeenCalled();
     });
 
     it('should generate OTP and send email on valid request', async () => {
@@ -199,7 +219,7 @@ describe('Admin AuthService', () => {
       mockPrismaService.adminResetToken.count.mockResolvedValue(0);
       mockPrismaService.adminResetToken.create.mockResolvedValue({});
 
-      const result = await service.forgotPassword({ adminId: 'admin' });
+      const result = await service.forgotPassword({ adminId: 'admin' }, req);
 
       expect(result.success).toBe(true);
       expect(mockEmailService.sendOtpEmail).toHaveBeenCalled();
@@ -207,15 +227,24 @@ describe('Admin AuthService', () => {
   });
 
   describe('verifyResetOtp', () => {
-    it('should throw 429 HttpException if total verification attempts >= 5', async () => {
+    it('refuses even the right code after too many wrong ones', async () => {
       mockPrismaService.admin.findUnique.mockResolvedValue(mockAdmin);
-      mockPrismaService.adminResetToken.findMany.mockResolvedValue([
-        { attempts: 5 },
-      ]);
+      mockPrismaService.adminResetToken.findFirst.mockResolvedValue({ id: 't', otpHash: 'x' });
+      mockPrismaService.adminResetToken.updateMany.mockResolvedValueOnce({ count: 0 });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
       await expect(
-        service.verifyResetOtp({ adminId: 'admin', otp: '123456' }),
-      ).rejects.toThrow(HttpException);
+        service.verifyResetOtp({ adminId: 'admin', otp: '123456' }, req),
+      ).rejects.toThrow('Too many wrong codes. Please request a new code.');
+    });
+
+    it('counts the guess for an admin ID that does not exist too', async () => {
+      mockPrismaService.admin.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.verifyResetOtp({ adminId: 'nobody', otp: '123456' }, req),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(mockLimits.count).toHaveBeenCalledWith('reset-guess', 'nobody', null, req);
     });
 
     it('should throw UnauthorizedException if OTP is invalid', async () => {
@@ -230,7 +259,7 @@ describe('Admin AuthService', () => {
       mockPrismaService.adminResetToken.update.mockResolvedValue({});
 
       await expect(
-        service.verifyResetOtp({ adminId: 'admin', otp: '123456' }),
+        service.verifyResetOtp({ adminId: 'admin', otp: '123456' }, req),
       ).rejects.toThrow(UnauthorizedException);
     });
 
@@ -248,7 +277,7 @@ describe('Admin AuthService', () => {
       const result = await service.verifyResetOtp({
         adminId: 'admin',
         otp: '123456',
-      });
+      }, req);
 
       expect(result.success).toBe(true);
       expect(result.resetToken).toBeDefined();
@@ -262,7 +291,7 @@ describe('Admin AuthService', () => {
           resetToken: '123e4567-e89b-42d3-a456-426614174000',
           newPassword: 'Password@123',
           confirmPassword: 'Password@999',
-        }),
+        }, req),
       ).rejects.toThrow(BadRequestException);
     });
 
@@ -277,7 +306,7 @@ describe('Admin AuthService', () => {
           resetToken: '123e4567-e89b-42d3-a456-426614174000',
           newPassword: 'Password@123',
           confirmPassword: 'Password@123',
-        }),
+        }, req),
       ).rejects.toThrow(GoneException);
     });
   });

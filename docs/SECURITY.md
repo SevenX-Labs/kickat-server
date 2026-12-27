@@ -29,6 +29,13 @@ NestJS Application Server (Express)
 - `X-Forwarded-For` is never used, because it keeps whatever the visitor sent.
 - If the API moves to another host, change `clientIp()` first. Otherwise all visitors are counted as one.
 
+### Admin login and password reset
+- Limited by `AdminAuthLimits` (`src/modules/admin/auth/admin-auth-limits.service.ts`), because the general request limits skip admin routes.
+- Each network has its own limit per admin ID. The limit over all networks together does not apply to networks the admin logged in from in the last 90 days, so strangers cannot lock the admin out.
+
+### Logs
+- Every log line goes through `PrivateLogger`, which hides codes, passwords, tokens, phone numbers, email addresses and values in web addresses. Do not use `console.log`, which skips it.
+
 ---
 
 ## 2. CORS (Cross-Origin Resource Sharing)

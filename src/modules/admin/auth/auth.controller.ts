@@ -48,24 +48,24 @@ export class AuthController {
    * POST /api/v1/admin/auth/forgot-password
    */
   @Post('forgot-password')
-  async forgotPassword(@Body() dto: AdminForgotPasswordDto) {
-    return this.authService.forgotPassword(dto);
+  async forgotPassword(@Body() dto: AdminForgotPasswordDto, @Req() req: Request) {
+    return this.authService.forgotPassword(dto, req);
   }
 
   /**
    * POST /api/v1/admin/auth/verify-reset-otp
    */
   @Post('verify-reset-otp')
-  async verifyResetOtp(@Body() dto: AdminVerifyOtpDto) {
-    return this.authService.verifyResetOtp(dto);
+  async verifyResetOtp(@Body() dto: AdminVerifyOtpDto, @Req() req: Request) {
+    return this.authService.verifyResetOtp(dto, req);
   }
 
   /**
    * POST /api/v1/admin/auth/reset-password
    */
   @Post('reset-password')
-  async resetPassword(@Body() dto: AdminResetPasswordDto) {
-    return this.authService.resetPassword(dto);
+  async resetPassword(@Body() dto: AdminResetPasswordDto, @Req() req: Request) {
+    return this.authService.resetPassword(dto, req);
   }
 
   /**

@@ -4,7 +4,8 @@ import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
-import { EmailService } from '../../../common';
+import { AdminAuthLimits } from './admin-auth-limits.service';
+import { EmailService, RedisThrottlerStorage } from '../../../common';
 import { JwtStrategy } from '../../auth/strategies/jwt.strategy';
 
 @Module({
@@ -22,7 +23,7 @@ import { JwtStrategy } from '../../auth/strategies/jwt.strategy';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, EmailService],
+  providers: [AuthService, JwtStrategy, EmailService, AdminAuthLimits, RedisThrottlerStorage],
   exports: [AuthService],
 })
 export class AuthModule {}

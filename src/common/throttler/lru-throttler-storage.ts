@@ -109,6 +109,10 @@ export class LruThrottlerStorage implements ThrottlerStorage {
     return this.cache.get(storageKey);
   }
 
+  delete(key: string, throttlerName: string): void {
+    this.cache.delete(`kickat:throttle:${throttlerName}:${key}`);
+  }
+
   get size(): number {
     return this.cache.size;
   }

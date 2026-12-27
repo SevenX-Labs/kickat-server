@@ -45,10 +45,10 @@ describe('Admin AuthController', () => {
     mockAuthService.forgotPassword.mockResolvedValue({ success: true });
     const dto = { adminId: 'admin' };
 
-    const result = await controller.forgotPassword(dto);
+    const result = await controller.forgotPassword(dto, {} as any);
 
     expect(result).toEqual({ success: true });
-    expect(mockAuthService.forgotPassword).toHaveBeenCalledWith(dto);
+    expect(mockAuthService.forgotPassword).toHaveBeenCalledWith(dto, {});
   });
 
   it('getMe should delegate to authService', async () => {

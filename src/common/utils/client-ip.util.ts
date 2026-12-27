@@ -22,8 +22,7 @@ export function clientIp(req: Record<string, any> | undefined): string {
  * What an address is counted as. One IPv6 customer owns a whole /64 network and could take a
  * new address for every request, so the network is counted instead.
  */
-export function ipForLimits(req: Record<string, any> | undefined): string {
-  const ip = clientIp(req);
+export function networkOf(ip: string): string {
   if (isIP(ip) !== 6) return ip;
   const [head, tail] = ip.split('%')[0].split('::');
   const start = head ? head.split(':') : [];
@@ -31,4 +30,8 @@ export function ipForLimits(req: Record<string, any> | undefined): string {
   const missing = tail === undefined ? 0 : 8 - start.length - end.length;
   const groups = [...start, ...Array<string>(Math.max(0, missing)).fill('0'), ...end];
   return `${groups.slice(0, 4).map((group) => parseInt(group, 16).toString(16)).join(':')}::/64`;
+}
+
+export function ipForLimits(req: Record<string, any> | undefined): string {
+  return networkOf(clientIp(req));
 }
