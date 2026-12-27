@@ -64,7 +64,9 @@ describe('PaymentsService', () => {
       },
       webhookLog: {
         findUnique: jest.fn(),
-        create: jest.fn(),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        update: jest.fn().mockResolvedValue({}),
       },
       refundAudit: {
         findFirst: jest.fn(),
@@ -357,27 +359,33 @@ describe('PaymentsService', () => {
     });
 
     it('should log unknown webhook event and return HTTP 200 success', async () => {
-      prisma.webhookLog.findUnique.mockResolvedValue(null);
-      prisma.webhookLog.create.mockResolvedValue({ id: 'w1' });
 
       const res = await service.handleWebhook('mock_wh_sig_123', {
         event_id: 'evt_unknown_123',
         event: 'unsupported.event.type',
       });
 
-      expect(prisma.webhookLog.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          eventId: 'evt_unknown_123',
-          event: 'unsupported.event.type',
-          status: 'SUCCESS',
-        }),
+      expect(prisma.webhookLog.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({
+            eventId: 'evt_unknown_123',
+            event: 'unsupported.event.type',
+            status: 'PROCESSING',
+          }),
+        ],
+        skipDuplicates: true,
+      });
+      expect(prisma.webhookLog.update).toHaveBeenCalledWith({
+        where: { eventId: 'evt_unknown_123' },
+        data: expect.objectContaining({ status: 'SUCCESS' }),
       });
       expect(res.success).toBe(true);
       expect(res.message).toBe('Webhook processed successfully');
     });
 
     it('should handle duplicate webhook idempotently', async () => {
-      prisma.webhookLog.findUnique.mockResolvedValue({ id: 'w1', eventId: 'evt_dup_123' });
+      prisma.webhookLog.createMany.mockResolvedValue({ count: 0 });
+      prisma.webhookLog.findUnique.mockResolvedValue({ id: 'w1', eventId: 'evt_dup_123', status: 'SUCCESS' });
 
       const res = await service.handleWebhook('mock_wh_sig_123', {
         event_id: 'evt_dup_123',
@@ -389,8 +397,6 @@ describe('PaymentsService', () => {
     });
 
     it('should process payment.captured event and mark payment & order COMPLETED and fulfill stock reservations', async () => {
-      prisma.webhookLog.findUnique.mockResolvedValue(null);
-      prisma.webhookLog.create.mockResolvedValue({ id: 'w1' });
       prisma.payment.findFirst.mockResolvedValue({
         id: mockPaymentId,
         orderId: mockOrderId,
@@ -458,8 +464,6 @@ describe('PaymentsService', () => {
     });
 
     it('should process payment.failed event and mark payment & order FAILED and release stock reservations', async () => {
-      prisma.webhookLog.findUnique.mockResolvedValue(null);
-      prisma.webhookLog.create.mockResolvedValue({ id: 'w1' });
       prisma.payment.findFirst.mockResolvedValue({
         id: mockPaymentId,
         orderId: mockOrderId,
@@ -518,8 +522,6 @@ describe('PaymentsService', () => {
     });
 
     it('should process refund.processed event and mark order as RETURNED', async () => {
-      prisma.webhookLog.findUnique.mockResolvedValue(null);
-      prisma.webhookLog.create.mockResolvedValue({ id: 'w1' });
       prisma.payment.findFirst.mockResolvedValue({
         id: mockPaymentId,
         orderId: mockOrderId,

@@ -144,7 +144,7 @@ describe('Abandoned online payment (Issue 2)', () => {
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
       },
-      webhookLog: { findUnique: jest.fn(), create: jest.fn() },
+      webhookLog: { findUnique: jest.fn(), createMany: jest.fn().mockResolvedValue({ count: 1 }), updateMany: jest.fn().mockResolvedValue({ count: 0 }), update: jest.fn().mockResolvedValue({}) },
       refundAudit: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
       $transaction: jest.fn((cb) => cb(prisma)),
     };
@@ -343,8 +343,6 @@ describe('Abandoned online payment (Issue 2)', () => {
         shiprocketShipmentId: 'ship_1',
         trackingNumber: 'AWB123',
       });
-      prisma.webhookLog.findUnique.mockResolvedValue(null);
-      prisma.webhookLog.create.mockResolvedValue({ id: 'w1' });
       prisma.payment.findFirst.mockResolvedValue({
         id: paymentId,
         orderId,
@@ -369,8 +367,6 @@ describe('Abandoned online payment (Issue 2)', () => {
     });
 
     it('leaves a failed payment hidden with no stock taken and no shipment', async () => {
-      prisma.webhookLog.findUnique.mockResolvedValue(null);
-      prisma.webhookLog.create.mockResolvedValue({ id: 'w2' });
       prisma.payment.findFirst.mockResolvedValue({
         id: paymentId,
         orderId,

@@ -16,8 +16,6 @@ export const CacheKeys = {
 
   stockLock: (variantOrProductId: string) => `lock:stock:${variantOrProductId}`,
 
-  webhookIdempotency: (eventId: string) => `idempotency:webhook:event:${eventId}`,
-
   searchSuggestions: (prefix: string) => `cache:search:suggest:${prefix.toLowerCase()}`,
   trendingSearches: () => 'trending:searches',
   searchFilters: (categoryId?: string) => `cache:search:filters:${categoryId || 'all'}`,

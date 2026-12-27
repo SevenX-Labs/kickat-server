@@ -6,10 +6,12 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
 import { CacheKeys } from '../../common/redis/cache-keys';
+import { hidePrivateData } from '../../common/utils/private-data.util';
 import { ShippingService } from '../admin/shipping/shipping.service';
 import { RazorpayService } from './razorpay.service';
 import {
@@ -27,6 +29,18 @@ import {
 
 const UUID_V4_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** Money already received or going back: a late payment event must not undo it. */
+const SETTLED_PAYMENT: PaymentStatusEnum[] = [
+  PaymentStatusEnum.COMPLETED,
+  PaymentStatusEnum.REFUND_INITIATED,
+  PaymentStatusEnum.REFUNDED,
+];
+
+/** A webhook event left unfinished by a crash may be taken over after this. */
+const STUCK_WEBHOOK_MS = 2 * 60 * 1000;
+/** Follow-up work (courier, refund) missing for this long was lost in a crash. */
+const STUCK_FOLLOW_UP_MS = 60 * 1000;
 
 @Injectable()
 export class PaymentsService {
@@ -83,8 +97,15 @@ export class PaymentsService {
    * A CANCELLED order (e.g. cancelled by the pending-order cleanup cron before
    * a late capture landed) is never resurrected: the payment is recorded and
    * refunded automatically (refundLateCaptureOnCancelledOrder).
+   *
+   * If the server stopped after the claim but before the messages, courier
+   * booking or refund, a later call finishes them (`isRetry`, or an order left
+   * like that for a minute). Each of those steps is safe to repeat.
    */
-  private async promoteOrderAfterPayment(orderId: string): Promise<{
+  private async promoteOrderAfterPayment(
+    orderId: string,
+    isRetry = false,
+  ): Promise<{
     promoted: boolean;
     shipped: boolean;
   }> {
@@ -96,6 +117,10 @@ export class PaymentsService {
     if (!order) {
       return { promoted: false, shipped: false };
     }
+
+    const resume =
+      isRetry ||
+      Date.now() - new Date(order.updatedAt).getTime() > STUCK_FOLLOW_UP_MS;
 
     let claimedFromPending = false;
     let claimedVisible = false;
@@ -186,12 +211,21 @@ export class PaymentsService {
       });
     });
 
-    if (!claimedFromPending && !claimedVisible) {
-      await this.refundLateCaptureOnCancelledOrder(orderId, order.orderNumber);
+    const unfinished =
+      resume &&
+      order.orderStatus === OrderStatusEnum.PLACED &&
+      order.paymentStatus === PaymentStatusEnum.COMPLETED;
+
+    if (!claimedFromPending && !claimedVisible && !unfinished) {
+      await this.refundLateCaptureOnCancelledOrder(
+        orderId,
+        order.orderNumber,
+        resume,
+      );
       return { promoted: false, shipped: false };
     }
 
-    if (claimedFromPending) {
+    if (claimedFromPending || unfinished) {
       this.notificationsService.notifyOrderPlaced({
         orderId: order.id,
         orderNumber: order.orderNumber,
@@ -220,6 +254,7 @@ export class PaymentsService {
   private async refundLateCaptureOnCancelledOrder(
     orderId: string,
     orderNumber: string,
+    resume: boolean,
   ): Promise<void> {
     const claim = await this.prisma.order.updateMany({
       where: {
@@ -237,7 +272,20 @@ export class PaymentsService {
     });
 
     if (claim.count === 0) {
-      return;
+      // Claimed earlier. Only carry on if the server stopped before the refund
+      // was even tried: cancelled, paid, and no refund record of any kind.
+      const lost =
+        resume &&
+        (await this.prisma.order.findFirst({
+          where: {
+            id: orderId,
+            orderStatus: OrderStatusEnum.CANCELLED,
+            paymentStatus: PaymentStatusEnum.COMPLETED,
+            refundAudits: { none: {} },
+          },
+          select: { id: true },
+        }));
+      if (!lost) return;
     }
 
     this.logger.warn(
@@ -1369,7 +1417,6 @@ export class PaymentsService {
     const eventType = body?.event || 'unknown';
     const paymentEntity = body?.payload?.payment?.entity;
     const orderEntity = body?.payload?.order?.entity;
-    const refundEntity = body?.payload?.refund?.entity;
 
     const eventId =
       headerEventId ||
@@ -1381,45 +1428,104 @@ export class PaymentsService {
           ? `${eventType}_${orderEntity.id}`
           : `evt_${Date.now()}`);
 
-    // Fast Redis idempotency check before hitting DB
-    const idempotencyKey = CacheKeys.webhookIdempotency(eventId);
-    const isNew = await this.redis.setNX(idempotencyKey, '1', 86400000);
-    if (!isNew) {
+    const claim = await this.claimWebhookEvent(eventId, eventType, body);
+    if (claim === 'DONE') {
       return { success: true, message: 'Webhook event already processed' };
     }
-
-    // DB idempotency check as fallback
-    const existingLog = await this.prisma.webhookLog.findUnique({
-      where: { eventId },
-    });
-
-    if (existingLog) {
-      return {
-        success: true,
-        message: 'Webhook event already processed',
-      };
+    if (claim === 'BUSY') {
+      // Not a success: if the other attempt crashes, Razorpay must send it again.
+      throw new ServiceUnavailableException(
+        'Webhook event is still being processed',
+      );
     }
 
-    // Save WebhookLog entry with graceful P2002 handling on concurrent duplicate delivery
     try {
-      await this.prisma.webhookLog.create({
-        data: {
-          eventId,
-          event: eventType,
-          payload: JSON.parse(JSON.stringify(body || {})),
-          status: 'SUCCESS',
-          processedAt: new Date(),
-        },
+      await this.processWebhookEvent(
+        eventType,
+        body,
+        signature,
+        claim === 'RETRY',
+      );
+      await this.prisma.webhookLog.update({
+        where: { eventId },
+        data: { status: 'SUCCESS', processedAt: new Date(), error: null },
       });
     } catch (error: any) {
-      if (error?.code === 'P2002') {
-        return {
-          success: true,
-          message: 'Webhook event already processed',
-        };
-      }
+      const reason = hidePrivateData(String(error?.message || error));
+      this.logger.error(
+        `Webhook ${eventType} (${eventId}) not finished, waiting for Razorpay to send it again: ${reason}`,
+      );
+      await this.prisma.webhookLog
+        .update({
+          where: { eventId },
+          data: { status: 'FAILED', error: reason.slice(0, 500) },
+        })
+        .catch(() => {});
       throw error;
     }
+
+    return {
+      success: true,
+      message: 'Webhook processed successfully',
+    };
+  }
+
+  /**
+   * Takes a webhook event for processing. The database row decides, not Redis,
+   * so a Redis outage cannot make a payment look "already processed".
+   *
+   * NEW / RETRY: this caller handles it. DONE: fully handled before.
+   * BUSY: another request is handling it right now.
+   * While a row is PROCESSING, processedAt holds the time it was taken.
+   */
+  private async claimWebhookEvent(
+    eventId: string,
+    event: string,
+    body: any,
+  ): Promise<'NEW' | 'RETRY' | 'DONE' | 'BUSY'> {
+    const created = await this.prisma.webhookLog.createMany({
+      data: [
+        {
+          eventId,
+          event,
+          payload: JSON.parse(JSON.stringify(body || {})),
+          status: 'PROCESSING',
+          processedAt: new Date(),
+        },
+      ],
+      skipDuplicates: true,
+    });
+    if (created.count > 0) return 'NEW';
+
+    const retaken = await this.prisma.webhookLog.updateMany({
+      where: {
+        eventId,
+        OR: [
+          { status: 'FAILED' },
+          {
+            status: 'PROCESSING',
+            processedAt: { lt: new Date(Date.now() - STUCK_WEBHOOK_MS) },
+          },
+        ],
+      },
+      data: { status: 'PROCESSING', processedAt: new Date() },
+    });
+    if (retaken.count > 0) return 'RETRY';
+
+    const log = await this.prisma.webhookLog.findUnique({ where: { eventId } });
+    return log?.status === 'SUCCESS' ? 'DONE' : 'BUSY';
+  }
+
+  /** Applies one event. Safe to run again after a crash at any point. */
+  private async processWebhookEvent(
+    eventType: string,
+    body: any,
+    signature: string,
+    isRetry: boolean,
+  ): Promise<void> {
+    const paymentEntity = body?.payload?.payment?.entity;
+    const orderEntity = body?.payload?.order?.entity;
+    const refundEntity = body?.payload?.refund?.entity;
 
     const razorpayOrderId = paymentEntity?.order_id || orderEntity?.id;
     const razorpayPaymentId = paymentEntity?.id || refundEntity?.payment_id;
@@ -1445,7 +1551,8 @@ export class PaymentsService {
           eventType === 'payment.authorized' ||
           eventType === 'order.paid'
         ) {
-          if (payment.status !== PaymentStatusEnum.COMPLETED) {
+          const newlyPaid = !SETTLED_PAYMENT.includes(payment.status);
+          if (newlyPaid) {
             await this.prisma.payment.update({
               where: { id: payment.id },
               data: {
@@ -1455,11 +1562,20 @@ export class PaymentsService {
                 razorpaySignature: signature || payment.razorpaySignature,
               },
             });
+          }
 
+          if (newlyPaid || payment.status === PaymentStatusEnum.COMPLETED) {
             // Single, idempotent promotion path shared with verifyPayment:
-            // PLACED + stock + cart clear + Shiprocket shipment, exactly once.
-            await this.promoteOrderAfterPayment(payment.orderId);
+            // PLACED + stock + cart clear + shipment, exactly once. Also run
+            // when the payment is already COMPLETED: the server may have
+            // stopped between saving the payment and placing the order.
+            await this.promoteOrderAfterPayment(payment.orderId, isRetry);
+          }
 
+          if (
+            newlyPaid ||
+            (isRetry && payment.status === PaymentStatusEnum.COMPLETED)
+          ) {
             this.notificationsService.notifyPaymentSuccess({
               orderId: payment.orderId,
               orderNumber:
@@ -1469,7 +1585,7 @@ export class PaymentsService {
             });
           }
         } else if (eventType === 'payment.failed') {
-          if (payment.status !== PaymentStatusEnum.COMPLETED) {
+          if (!SETTLED_PAYMENT.includes(payment.status)) {
             await this.prisma.$transaction(async (tx) => {
               await tx.payment.update({
                 where: { id: payment.id },
@@ -1737,10 +1853,5 @@ export class PaymentsService {
         }
       }
     }
-
-    return {
-      success: true,
-      message: 'Webhook processed successfully',
-    };
   }
 }

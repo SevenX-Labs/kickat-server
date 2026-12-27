@@ -97,7 +97,9 @@ describe('Checkout, Payments & Orders Concurrency & Idempotency Audit', () => {
       },
       webhookLog: {
         findUnique: jest.fn(),
-        create: jest.fn(),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        update: jest.fn().mockResolvedValue({}),
       },
       $transaction: jest.fn((callback) => callback(prisma)),
     };
@@ -398,13 +400,9 @@ describe('Checkout, Payments & Orders Concurrency & Idempotency Audit', () => {
   });
 
   describe('4. Webhook Concurrency & Deduplication', () => {
-    it('should handle duplicate concurrent webhook delivery (P2002 on eventId) gracefully', async () => {
-      prisma.webhookLog.findUnique.mockResolvedValue(null);
-      // Concurrent duplicate insert throws P2002
-      prisma.webhookLog.create.mockRejectedValue({
-        code: 'P2002',
-        message: 'Unique constraint failed on the fields: (`eventId`)',
-      });
+    it('should handle duplicate concurrent webhook delivery (eventId already saved) gracefully', async () => {
+      prisma.webhookLog.createMany.mockResolvedValue({ count: 0 });
+      prisma.webhookLog.findUnique.mockResolvedValue({ status: 'SUCCESS' });
 
       const res = await paymentsService.handleWebhook(
         'mock_sig_123',
@@ -421,8 +419,6 @@ describe('Checkout, Payments & Orders Concurrency & Idempotency Audit', () => {
     });
 
     it('should fulfill stock reservation on payment.captured event', async () => {
-      prisma.webhookLog.findUnique.mockResolvedValue(null);
-      prisma.webhookLog.create.mockResolvedValue({ id: 'w1' });
       // The hidden (PENDING) order the capture promotes to PLACED.
       prisma.order.findUnique.mockResolvedValue({
         id: mockOrderId,
