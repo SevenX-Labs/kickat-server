@@ -103,18 +103,6 @@ export class OrdersController {
   }
 
   /**
-   * POST /api/v1/admin/orders/:id/refund
-   * Process refund for an order
-   */
-  @Post(':id/refund')
-
-  /**
-   * POST /api/v1/admin/orders/:id/confirm-cod-refund
-   * Mark COD refund as manually completed by admin
-   */
-  @Post(":id/confirm-cod-refund")
-
-  /**
    * POST /api/v1/admin/orders/returns/:returnId/confirm-received
    * Confirm physical receipt of returned goods at warehouse
    */
@@ -137,6 +125,11 @@ export class OrdersController {
     return this.ordersService.getOrderRefundHistory(id);
   }
 
+  /**
+   * POST /api/v1/admin/orders/:id/confirm-cod-refund
+   * Mark COD refund as manually completed by admin
+   */
+  @Post(':id/confirm-cod-refund')
   async confirmCodRefund(
     @Param("id") id: string,
     @Body() dto: ConfirmCodRefundDto,
@@ -145,6 +138,11 @@ export class OrdersController {
     return this.ordersService.confirmCodRefund(id, dto, adminId);
   }
 
+  /**
+   * POST /api/v1/admin/orders/:id/refund
+   * Send the money of a paid online order back through Razorpay
+   */
+  @Post(':id/refund')
   async processRefund(
     @Param('id') id: string,
     @Body() dto: AdminRefundOrderDto,

@@ -608,10 +608,8 @@ export class OrdersService {
    *    skipped outright, and initiateRefundForOrder re-reads the order and
    *    applies the same check itself, so a payment confirmed concurrently
    *    cannot slip through.
-   *  - An order that already carries a live refund record (from the manual
-   *    POST /admin/orders/:id/refund endpoint, a return, or an earlier
-   *    cancellation) is skipped, because that endpoint records a refund
-   *    without moving paymentStatus away from COMPLETED.
+   *  - An order that already carries a live refund record (from the admin
+   *    Refund button, a return, or an earlier cancellation) is skipped.
    *  - A successful initiation moves paymentStatus to REFUND_INITIATED, so a
    *    later manual refund call cannot stack a second gateway refund on top.
    */
@@ -1178,71 +1176,55 @@ export class OrdersService {
       );
     }
 
-    const returnRecord = await this.prisma.orderReturn.findFirst({
-      where: { orderId: order.id },
-      orderBy: { createdAt: 'desc' },
-    });
+    if (order.paymentMethod === PaymentMethodEnum.COD) {
+      throw new BadRequestException(
+        'This is a cash on delivery order, so there is no online payment to refund. Use "Mark COD Refund Completed" in its return.',
+      );
+    }
 
-    const paymentRecord = await this.prisma.payment.findFirst({
-      where: { orderId: order.id },
-      orderBy: { createdAt: 'desc' },
-    });
+    if (dto.refundMethod && dto.refundMethod !== 'ORIGINAL_PAYMENT') {
+      throw new BadRequestException(
+        'Only refunds to the original payment method are supported.',
+      );
+    }
 
-    await this.prisma.$transaction(async (tx) => {
-      // 1. Update any open returns on this order to completed/refunded
-      await tx.orderReturn.updateMany({
-        where: { orderId: order.id, status: 'INITIATED' },
-        data: { status: 'REFUNDED' },
-      });
+    if (order.paymentStatus !== PaymentStatusEnum.COMPLETED) {
+      throw new BadRequestException(
+        `Nothing to refund: the payment of this order is ${order.paymentStatus}.`,
+      );
+    }
 
-      // 2. If full refund and payment was completed, note refund status
-      if (refundAmount === order.grandTotal) {
-        await tx.payment.updateMany({
-          where: { orderId: order.id, status: PaymentStatusEnum.COMPLETED },
-          data: { failureReason: `Refunded: ${dto.reason}` },
-        });
-      }
+    if (!this.paymentsService) {
+      throw new BadRequestException('The payment service is not available.');
+    }
 
-      // 3. Create persistent RefundAudit record in REFUND_INITIATED state
-      await tx.refundAudit.create({
-        data: {
-          orderId: order.id,
-          orderReturnId: returnRecord?.id || null,
-          userId: order.userId,
-          paymentId: paymentRecord?.id || null,
-          amount: refundAmount,
-          currency: 'INR',
-          refundMethod: dto.refundMethod || (order.paymentMethod === 'COD' ? 'COD' : 'ORIGINAL_PAYMENT'),
-          status: 'REFUND_INITIATED',
-          provider: order.paymentMethod === 'COD' ? 'MANUAL' : 'RAZORPAY',
-          actorType: adminId ? 'ADMIN' : 'SYSTEM',
-          initiatedByAdminId: adminId || null,
-          initiatedAt: new Date(),
-          idempotencyKey: `admin_refund_${order.id}_${Date.now()}`,
-        },
-      });
-    });
-
-    this.notificationsService.notifyRefundStatus({
+    // Records the refund, updates the order and tells the customer, but only
+    // once Razorpay has accepted it.
+    const refund = await this.paymentsService.initiateRefundForOrder({
       orderId: order.id,
-      orderNumber: order.orderNumber,
-      userId: order.userId,
-      status: "ONLINE_REFUND_INITIATED",
-      refundAmount,
+      amount: refundAmount,
+      reason: [dto.reason, dto.notes].filter(Boolean).join(' - ').slice(0, 250),
+      actorType: 'ADMIN',
+      adminId,
+      checkGatewayFirst: true,
     });
+
+    if (!refund.refundInitiated) {
+      throw new BadRequestException(refund.message);
+    }
 
     return {
       success: true,
-      message: 'Refund processed successfully',
+      message: 'Refund sent to Razorpay',
       data: {
         orderId: order.id,
         orderNumber: order.orderNumber,
-        refundAmount: Number(refundAmount.toFixed(2)),
+        refundAmount: Number((refund.amount ?? refundAmount).toFixed(2)),
         currency: 'INR',
         reason: dto.reason,
-        refundMethod: dto.refundMethod || 'ORIGINAL_PAYMENT',
+        refundMethod: 'ORIGINAL_PAYMENT',
+        providerRefundId: refund.providerRefundId ?? null,
         notes: dto.notes || null,
-        refundedAt: new Date().toISOString(),
       },
     };
   }

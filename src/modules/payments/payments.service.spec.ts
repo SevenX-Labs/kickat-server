@@ -594,6 +594,16 @@ describe('PaymentsService', () => {
       );
     });
 
+    it('a partial refund does not mark the order as returned', async () => {
+      prisma.payment.findFirst.mockResolvedValue({
+        id: mockPaymentId, orderId: mockOrderId, userId: mockUserId, amount: 1500,
+        status: PaymentStatusEnum.REFUND_INITIATED,
+        order: { orderNumber: 'ORD-12345', orderStatus: 'DELIVERED' },
+      });
+      await send('refund.processed', 'processed');
+      expect(prisma.order.update.mock.calls[0][0].data).toEqual({ paymentStatus: 'REFUNDED' });
+    });
+
     it('does not call a refund finished while Razorpay is still working on it', async () => {
       await send('refund.created', 'pending');
       expect(prisma.order.update).not.toHaveBeenCalled();
@@ -679,6 +689,20 @@ describe('PaymentsService', () => {
 
       expect(res.refundInitiated).toBe(false);
       expect(res.message).toContain('No refund required');
+      expect(razorpayService.createRefund).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Razorpay already has one', { id: 'rfnd_old', status: 'pending' }, 'rfnd_old'],
+      ['Razorpay cannot be asked', new Error('timeout'), 'try again'],
+    ])('a second try sends no money when %s', async (_name, answer, message) => {
+      razorpayService.findActiveRefund = jest.fn(async () => {
+        if (answer instanceof Error) throw answer;
+        return answer;
+      });
+      const res = await service.initiateRefundForOrder({ orderId: mockOrderId, checkGatewayFirst: true });
+      expect(res.refundInitiated).toBe(false);
+      expect(res.message).toContain(message);
       expect(razorpayService.createRefund).not.toHaveBeenCalled();
     });
 

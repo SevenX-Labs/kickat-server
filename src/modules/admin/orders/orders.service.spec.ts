@@ -679,40 +679,52 @@ describe('Admin OrdersService', () => {
   });
 
   describe('processRefund', () => {
-    it('should process full refund and create RefundAudit record', async () => {
-      const existingOrder = {
-        id: 'ord-1',
-        orderNumber: 'ORD-1001',
-        userId: 'usr-1',
-        grandTotal: 1500,
-        paymentMethod: PaymentMethodEnum.CARD,
-        paymentStatus: PaymentStatusEnum.COMPLETED,
-      };
+    const paidOrder = {
+      id: 'ord-1',
+      orderNumber: 'ORD-1001',
+      grandTotal: 1500,
+      paymentMethod: PaymentMethodEnum.CARD,
+      paymentStatus: PaymentStatusEnum.COMPLETED,
+    };
 
-      prisma.order.findFirst.mockResolvedValue(existingOrder);
-      prisma.orderReturn.findFirst.mockResolvedValue({ id: 'ret-1' });
-      prisma.payment.findFirst.mockResolvedValue({ id: 'pay-1' });
-      prisma.orderReturn.updateMany.mockResolvedValue({ count: 1 });
-      prisma.payment.updateMany.mockResolvedValue({ count: 1 });
+    it('sends the money through Razorpay', async () => {
+      prisma.order.findFirst.mockResolvedValue(paidOrder);
+      mockPaymentsService.initiateRefundForOrder.mockResolvedValue({
+        success: true, refundInitiated: true, message: 'ok', amount: 500, providerRefundId: 'rfnd_1',
+      });
 
-      const result = await service.processRefund('ord-1', {
+      const result = await service.processRefund('ord-1', { amount: 500, reason: 'Damaged item' }, 'admin-123');
+
+      expect(mockPaymentsService.initiateRefundForOrder).toHaveBeenCalledWith({
+        orderId: 'ord-1',
+        amount: 500,
         reason: 'Damaged item',
-      }, 'admin-123');
+        actorType: 'ADMIN',
+        adminId: 'admin-123',
+        checkGatewayFirst: true,
+      });
+      expect(result.data).toMatchObject({ refundAmount: 500, providerRefundId: 'rfnd_1' });
+      expect(prisma.refundAudit.create).not.toHaveBeenCalled();
+    });
 
-      expect(result.success).toBe(true);
-      expect(result.data.refundAmount).toBe(1500);
-      expect(result.data.reason).toBe('Damaged item');
-      expect(prisma.refundAudit.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            orderId: 'ord-1',
-            userId: 'usr-1',
-            amount: 1500,
-            status: 'REFUND_INITIATED',
-            initiatedByAdminId: 'admin-123',
-          }),
-        }),
-      );
+    it('never reports success when Razorpay did not accept the refund', async () => {
+      prisma.order.findFirst.mockResolvedValue(paidOrder);
+      mockPaymentsService.initiateRefundForOrder.mockResolvedValue({
+        success: false, refundInitiated: false, message: 'Refund initiation failed: low balance',
+      });
+      await expect(service.processRefund('ord-1', { reason: 'x' })).rejects.toThrow('low balance');
+    });
+
+    it.each([
+      ['a COD order', { paymentMethod: PaymentMethodEnum.COD }, {}],
+      ['an order already refunded', { paymentStatus: PaymentStatusEnum.REFUNDED }, {}],
+      ['a refund in progress', { paymentStatus: PaymentStatusEnum.REFUND_INITIATED }, {}],
+      ['an unpaid order', { paymentStatus: PaymentStatusEnum.PENDING }, {}],
+      ['another refund method', {}, { refundMethod: 'BANK_TRANSFER' }],
+    ])('refuses %s', async (_name, order, dto) => {
+      prisma.order.findFirst.mockResolvedValue({ ...paidOrder, ...order });
+      await expect(service.processRefund('ord-1', { reason: 'x', ...dto })).rejects.toThrow(BadRequestException);
+      expect(mockPaymentsService.initiateRefundForOrder).not.toHaveBeenCalled();
     });
 
     it('should get order refund history for admin', async () => {

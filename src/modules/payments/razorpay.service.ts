@@ -80,6 +80,16 @@ export class RazorpayService implements OnModuleInit {
     }
   }
 
+  /** A refund of this payment that Razorpay finished or is working on. */
+  async findActiveRefund(
+    paymentId: string,
+  ): Promise<{ id: string; status: string } | null> {
+    const { items } =
+      await this.razorpay.payments.fetchMultipleRefund(paymentId);
+    const active = items.find((refund) => refund.status !== 'failed');
+    return active ? { id: active.id, status: active.status } : null;
+  }
+
   async createRefund(params: {
     paymentId: string;
     amountInPaise: number;

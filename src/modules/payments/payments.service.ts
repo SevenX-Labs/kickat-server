@@ -1014,6 +1014,12 @@ export class PaymentsService {
      * attribution when it promotes the audit to REFUNDED.
      */
     adminId?: string;
+    /**
+     * Ask Razorpay first whether this payment already has a refund. Used when
+     * a person tries again: an earlier attempt may have reached Razorpay even
+     * though its answer never reached us.
+     */
+    checkGatewayFirst?: boolean;
   }): Promise<{
     success: boolean;
     refundInitiated: boolean;
@@ -1061,7 +1067,7 @@ export class PaymentsService {
     void this.notificationsService.alertAdmins({
       key: `refund_failed_${key}`,
       subject: `Refund failed - ${order.orderNumber}`,
-      message: `The refund of ₹${amount} for order ${order.orderNumber} failed. Reason: ${reason}. The customer has not received the money. Please refund this payment in the Razorpay Dashboard.`,
+      message: `The refund of ₹${amount} for order ${order.orderNumber} failed. Reason: ${reason}. The customer has not received the money. Please open the order in admin and press Refund to try again.`,
     });
   }
 
@@ -1076,6 +1082,12 @@ export class PaymentsService {
      * attribution when it promotes the audit to REFUNDED.
      */
     adminId?: string;
+    /**
+     * Ask Razorpay first whether this payment already has a refund. Used when
+     * a person tries again: an earlier attempt may have reached Razorpay even
+     * though its answer never reached us.
+     */
+    checkGatewayFirst?: boolean;
   }): Promise<{
     success: boolean;
     refundInitiated: boolean;
@@ -1240,6 +1252,31 @@ export class PaymentsService {
         message:
           'Captured payment has no gateway reference; refund flagged for manual processing',
       };
+    }
+
+    if (params.checkGatewayFirst) {
+      try {
+        const existing = await this.razorpayService.findActiveRefund(
+          capturedPayment.razorpayPaymentId,
+        );
+        if (existing) {
+          return {
+            success: false,
+            refundInitiated: false,
+            message: `Razorpay already has a refund for this payment (${existing.id}, ${existing.status}). No new refund was sent. Check it in the Razorpay Dashboard.`,
+          };
+        }
+      } catch (error: any) {
+        this.logger.error(
+          `Could not check existing refunds for order ${order.orderNumber}: ${error?.error?.description || error?.message || error}`,
+        );
+        return {
+          success: false,
+          refundInitiated: false,
+          message:
+            'Could not check with Razorpay, so no refund was sent. Please try again.',
+        };
+      }
     }
 
     // Call the gateway refund API.
@@ -1685,12 +1722,14 @@ export class PaymentsService {
             // timeline never shows post-cancellation return/delivery stages.
             const wasCancelled =
               (payment as any).order?.orderStatus === OrderStatusEnum.CANCELLED;
+            // Part of the money back does not mean the goods came back.
+            const isPartial = rAmt < payment.amount;
 
             await this.prisma.$transaction(async (tx) => {
               await tx.order.update({
                 where: { id: payment.orderId },
                 data: {
-                  ...(wasCancelled
+                  ...(wasCancelled || isPartial
                     ? {}
                     : { orderStatus: OrderStatusEnum.RETURNED }),
                   paymentStatus: PaymentStatusEnum.REFUNDED,

@@ -95,6 +95,14 @@ describe('Admin OrdersController', () => {
     );
   });
 
+  it.each([
+    ['processRefund', ':id/refund'],
+    ['confirmCodRefund', ':id/confirm-cod-refund'],
+    ['confirmReturnReceived', 'returns/:returnId/confirm-received'],
+  ])('%s has its own address', (method, path) => {
+    expect(Reflect.getMetadata('path', (controller as any)[method])).toBe(path);
+  });
+
   it('processRefund should delegate to service with authenticated adminId', async () => {
     const expected = { success: true, message: 'Refunded' };
     mockOrdersService.processRefund.mockResolvedValue(expected);

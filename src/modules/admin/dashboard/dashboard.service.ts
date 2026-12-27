@@ -1151,8 +1151,8 @@ export class DashboardService {
   /**
    * Paid orders whose refund failed and whose customer still has no money back.
    *
-   * The order's payment status decides, not a newer refund record: the admin
-   * "Refund" button only writes a record and does not send money.
+   * The order's payment status decides: it leaves COMPLETED only when Razorpay
+   * has accepted a new refund.
    */
   async getFailedRefunds() {
     const orders = await this.prisma.order.findMany({
