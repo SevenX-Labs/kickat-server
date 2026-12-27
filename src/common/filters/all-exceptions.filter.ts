@@ -29,6 +29,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
         message = resPayload;
       } else if (typeof resPayload === 'object' && resPayload !== null) {
         message = resPayload.message || exception.message || message;
+        if (resPayload.retryAfter) {
+          response.setHeader('Retry-After', String(resPayload.retryAfter));
+        }
         if (Array.isArray(resPayload.message)) {
           errors = resPayload.message;
           message = errors[0] || message;

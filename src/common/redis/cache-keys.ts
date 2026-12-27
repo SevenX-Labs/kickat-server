@@ -23,9 +23,6 @@ export const CacheKeys = {
   searchFilters: (categoryId?: string) => `cache:search:filters:${categoryId || 'all'}`,
   popularSearches: () => 'cache:search:popular',
 
-  otpCooldown: (type: string, identifier: string) => `otp:cooldown:${type}:${identifier}`,
-  otpAttempts: (otpId: string) => `otp:attempts:${otpId}`,
-
   adminDashboard: (queryHash: string) => `cache:admin:dashboard:${queryHash}`,
 
   settingsGroup: (group: string) => `cache:settings:${group}`,

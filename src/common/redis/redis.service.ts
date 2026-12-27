@@ -15,6 +15,8 @@ export class RedisService implements OnModuleDestroy {
 
     const commonOptions = {
       maxRetriesPerRequest: 3,
+      // A Redis that accepts requests but never answers must not hang the site
+      commandTimeout: 3000,
       retryStrategy(times: number) {
         if (times > 20) return null;
         return Math.min(times * 500, 30_000);
@@ -142,26 +144,26 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
-  /**
-   * Atomically increments a counter and sets its TTL on the first hit in a
-   * single Redis round-trip (eliminates extra EXPIRE round-trips & leak windows).
-   */
-  async incrWithExpire(key: string, ttlSeconds: number): Promise<number> {
+  /** Counts a hit in a fixed time window, in one step. Null if Redis cannot be used. */
+  async countHit(
+    key: string,
+    windowSeconds: number,
+  ): Promise<{ count: number; secondsLeft: number } | null> {
     try {
-      if (!this.isReady()) return 0;
-      const result = await this.client.eval(
-        `local current = redis.call('INCR', KEYS[1])
-if current == 1 then
+      if (!this.isReady()) return null;
+      const [count, secondsLeft] = (await this.client.eval(
+        `local count = redis.call('INCR', KEYS[1])
+if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
   redis.call('EXPIRE', KEYS[1], ARGV[1])
 end
-return current`,
+return {count, redis.call('TTL', KEYS[1])}`,
         1,
         key,
-        String(ttlSeconds),
-      );
-      return Number(result) || 0;
+        String(windowSeconds),
+      )) as [number, number];
+      return { count, secondsLeft: Math.max(1, secondsLeft) };
     } catch {
-      return 0;
+      return null;
     }
   }
 

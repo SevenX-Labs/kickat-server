@@ -25,9 +25,8 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { RecommendationModule } from './modules/recommendation/recommendation.module';
 import { RequestIdMiddleware } from './common/middleware/request-id.middleware';
 import { AuditService } from './common/services/audit.service';
-import { OtpCacheService } from './common/services/otp-cache.service';
-import { ThrottlerModule, ThrottlerGuard, minutes, hours } from '@nestjs/throttler';
-import { RedisThrottlerStorage, AppThrottlerGuard } from './common';
+import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { RedisThrottlerStorage, AppThrottlerGuard, THROTTLERS } from './common';
 import { SiteRefreshModule } from './common/services/site-refresh.module';
 import { CategoriesModule } from './modules/categories/categories.module';
 import { AuthModule as AdminAuthModule } from './modules/admin/auth/auth.module';
@@ -55,26 +54,7 @@ import { VaultModule as AdminVaultModule } from './modules/admin/vault/vault.mod
     SiteRefreshModule,
     ThrottlerModule.forRootAsync({
       useFactory: (redis: RedisService) => ({
-        throttlers: [
-          { name: 'default', ttl: minutes(1), limit: 120 },
-          { name: 'otp-send-short', ttl: minutes(10), limit: 3 },
-          { name: 'otp-send-long', ttl: hours(1), limit: 20 },
-          { name: 'otp-verify', ttl: hours(1), limit: 20 },
-          { name: 'search', ttl: minutes(1), limit: 30 },
-          { name: 'search-suggestions', ttl: minutes(1), limit: 30 },
-          { name: 'products', ttl: minutes(1), limit: 60 },
-          { name: 'delivery-estimate', ttl: minutes(1), limit: 30 },
-          { name: 'cart', ttl: minutes(1), limit: 120 },
-          { name: 'guest-cart', ttl: minutes(1), limit: 20 },
-          { name: 'wishlist', ttl: minutes(1), limit: 120 },
-          { name: 'orders', ttl: minutes(1), limit: 60 },
-          { name: 'address-read', ttl: minutes(1), limit: 60 },
-          { name: 'address-mutation', ttl: minutes(1), limit: 30 },
-          { name: 'checkout', ttl: minutes(1), limit: 20 },
-          { name: 'payment-create', ttl: minutes(1), limit: 20 },
-          { name: 'payment-verify', ttl: minutes(1), limit: 30 },
-          { name: 'reviews-helpful', ttl: minutes(1), limit: 20 },
-        ],
+        throttlers: THROTTLERS,
         storage: new RedisThrottlerStorage(redis),
       }),
       inject: [RedisService],
@@ -117,7 +97,6 @@ import { VaultModule as AdminVaultModule } from './modules/admin/vault/vault.mod
   providers: [
     AppService,
     AuditService,
-    OtpCacheService,
     {
       provide: APP_GUARD,
       useClass: AppThrottlerGuard,
@@ -127,7 +106,7 @@ import { VaultModule as AdminVaultModule } from './modules/admin/vault/vault.mod
       useClass: AppThrottlerGuard,
     },
   ],
-  exports: [AuditService, OtpCacheService, ThrottlerGuard],
+  exports: [AuditService, ThrottlerGuard],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

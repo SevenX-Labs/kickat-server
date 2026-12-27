@@ -1,15 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import {
-  ThrottlerModule,
-  ThrottlerGuard,
-  minutes,
-  hours,
-} from '@nestjs/throttler';
+import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { JwtService } from '@nestjs/jwt';
 import { AppThrottlerGuard } from './app-throttler.guard';
 import { LruThrottlerStorage } from './lru-throttler-storage';
+import { THROTTLERS } from './throttlers';
 
 describe('Production LRU Rate-Limiting Hardening Suite', () => {
   let guard: AppThrottlerGuard;
@@ -25,6 +21,7 @@ describe('Production LRU Rate-Limiting Hardening Suite', () => {
     method?: string;
     handlerName?: string;
     className?: string;
+    siteSecret?: string;
   }): ExecutionContext => {
     const {
       userId,
@@ -38,6 +35,9 @@ describe('Production LRU Rate-Limiting Hardening Suite', () => {
     } = options;
 
     const headers: Record<string, string> = {};
+    if (options.siteSecret) {
+      headers['x-site-secret'] = options.siteSecret;
+    }
     if (jwtToken) {
       headers['authorization'] = `Bearer ${jwtToken}`;
     }
@@ -46,7 +46,7 @@ describe('Production LRU Rate-Limiting Hardening Suite', () => {
     }
 
     const req: any = {
-      ip,
+      socket: { remoteAddress: ip },
       url,
       method,
       originalUrl: url,
@@ -80,27 +80,7 @@ describe('Production LRU Rate-Limiting Hardening Suite', () => {
     module = await Test.createTestingModule({
       imports: [
         ThrottlerModule.forRoot({
-          throttlers: [
-            { name: 'default', ttl: minutes(1), limit: 120 },
-            { name: 'products', ttl: minutes(1), limit: 60 },
-            { name: 'search', ttl: minutes(1), limit: 30 },
-            { name: 'search-suggestions', ttl: minutes(1), limit: 30 },
-            { name: 'delivery-estimate', ttl: minutes(1), limit: 30 },
-            { name: 'cart', ttl: minutes(1), limit: 120 },
-            { name: 'guest-cart', ttl: minutes(1), limit: 20 },
-            { name: 'wishlist', ttl: minutes(1), limit: 120 },
-            { name: 'compare', ttl: minutes(1), limit: 120 },
-            { name: 'orders', ttl: minutes(1), limit: 60 },
-            { name: 'address-read', ttl: minutes(1), limit: 60 },
-            { name: 'address-mutation', ttl: minutes(1), limit: 30 },
-            { name: 'checkout', ttl: minutes(1), limit: 20 },
-            { name: 'payment-create', ttl: minutes(1), limit: 20 },
-            { name: 'payment-verify', ttl: minutes(1), limit: 30 },
-            { name: 'reviews-helpful', ttl: minutes(1), limit: 20 },
-            { name: 'otp-send-short', ttl: minutes(10), limit: 3 },
-            { name: 'otp-send-long', ttl: hours(1), limit: 20 },
-            { name: 'otp-verify', ttl: hours(1), limit: 20 },
-          ],
+          throttlers: THROTTLERS,
           storage,
         }),
       ],
@@ -277,35 +257,36 @@ describe('Production LRU Rate-Limiting Hardening Suite', () => {
   });
 
   describe('11: Guest & IP Rate Limiting', () => {
-    it('11. Guest traffic uses compound session identity and enforces guest limits', async () => {
-      const guestContext = createMockContext({
-        guestSessionId: 'sess-abc-123',
-        ip: '203.0.113.88',
-        url: '/api/v1/products',
-      });
+    it('11. A made-up guest ID does not bring a new allowance', async () => {
+      const guest = (guestSessionId: string, ip = '203.0.113.88') =>
+        createMockContext({ guestSessionId, ip, url: '/api/v1/products' });
 
-      const tracker = await guard.getTracker(
-        guestContext.switchToHttp().getRequest(),
-      );
-      expect(tracker).toBe('guest:sess-abc-123:203.0.113.88');
-
-      // Guest is limited to 60 req/min on products
-      for (let i = 1; i <= 60; i++) {
-        await guard.canActivate(guestContext);
+      // Room for several guests who share one mobile network: 5 x 60 a minute
+      for (let i = 1; i <= 300; i++) {
+        expect(await guard.canActivate(guest(`made-up-${i}`))).toBe(true);
       }
-      await expect(guard.canActivate(guestContext)).rejects.toThrow();
+      await expect(guard.canActivate(guest('made-up-301'))).rejects.toMatchObject({ status: 429 });
+      expect(await guard.canActivate(guest('made-up-301', '203.0.113.89'))).toBe(true);
+    });
+
+    it('a logged-in customer is not affected by busy guests on the same network', async () => {
+      const ip = '203.0.113.90';
+      for (let i = 1; i <= 300; i++) await guard.canActivate(createMockContext({ ip }));
+      await expect(guard.canActivate(createMockContext({ ip }))).rejects.toThrow();
+      expect(await guard.canActivate(createMockContext({ ip, userId: 'customer' }))).toBe(true);
     });
   });
 
   describe('12 & 13: Webhook & Admin Route Exclusions', () => {
-    it('12. Webhooks bypass rate limiting and are never throttled', async () => {
-      const webhookContext = createMockContext({
-        url: '/api/v1/payments/webhook',
-        handlerName: 'handleWebhook',
-        className: 'PaymentsController',
-      });
+    it.each([
+      '/api/v1/payments/webhook',
+      '/api/v1/shipping/webhook/delhivery',
+      '/api/v1/shipping/webhook/ekart',
+      '/api/v1/shipping/ekart',
+    ])('12. Webhook %s is never throttled', async (url) => {
+      const webhookContext = createMockContext({ url, method: 'POST', className: 'WebhookController' });
 
-      for (let i = 1; i <= 250; i++) {
+      for (let i = 1; i <= 700; i++) {
         const allowed = await guard.canActivate(webhookContext);
         expect(allowed).toBe(true);
       }
@@ -318,9 +299,23 @@ describe('Production LRU Rate-Limiting Hardening Suite', () => {
         className: 'AdminOrdersController',
       });
 
-      for (let i = 1; i <= 250; i++) {
+      for (let i = 1; i <= 700; i++) {
         const allowed = await guard.canActivate(adminContext);
         expect(allowed).toBe(true);
+      }
+    });
+
+    it('our own website server may read without a limit, but only with the right secret', async () => {
+      const before = process.env.REVALIDATE_SECRET;
+      process.env.REVALIDATE_SECRET = 'site-secret';
+      try {
+        const read = (siteSecret: string) => guard.canActivate(createMockContext({ siteSecret }));
+        for (let i = 1; i <= 700; i++) expect(await read('site-secret')).toBe(true);
+        for (let i = 1; i <= 300; i++) expect(await read('wrong')).toBe(true);
+        await expect(read('wrong')).rejects.toThrow();
+      } finally {
+        if (before === undefined) delete process.env.REVALIDATE_SECRET;
+        else process.env.REVALIDATE_SECRET = before;
       }
     });
   });
@@ -398,19 +393,18 @@ describe('Production LRU Rate-Limiting Hardening Suite', () => {
       await expect(guard.canActivate(payVerifyContext)).rejects.toThrow();
     });
 
-    it('OTP sending preserves strict 3 req / 10 min IP limit', async () => {
-      const otpContext = createMockContext({
-        ip: '198.51.100.99',
-        url: '/api/v1/auth/otp/send',
-        method: 'POST',
-        handlerName: 'sendOtp',
-        className: 'AuthController',
-      });
+    it('OTP routes share one limit per network, and accounts do not bring their own', async () => {
+      const send = (url: string, userId?: string) =>
+        guard.canActivate(createMockContext({ ip: '198.51.100.99', url, method: 'POST', userId }));
 
-      for (let i = 1; i <= 3; i++) {
-        expect(await guard.canActivate(otpContext)).toBe(true);
+      for (let i = 1; i <= 10; i++) {
+        expect(await send('/api/v1/auth/otp/send')).toBe(true);
+        expect(await send('/api/v1/auth/email-otp/send')).toBe(true);
+        expect(await send('/api/v1/users/mobile/send-verification', `user-${i}`)).toBe(true);
       }
-      await expect(guard.canActivate(otpContext)).rejects.toThrow();
+      await expect(send('/api/v1/auth/otp/send')).rejects.toMatchObject({ status: 429 });
+      await expect(send('/api/v1/users/email/send-verification', 'user-11')).rejects.toMatchObject({ status: 429 });
+      expect(await send('/api/v1/users/mobile/verify', 'user-11')).toBe(true);
     });
   });
 

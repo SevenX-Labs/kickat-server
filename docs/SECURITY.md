@@ -21,9 +21,13 @@ NestJS Application Server (Express)
 ### Trust Proxy Configuration
 - The application enables Express `'trust proxy', 1` via `app.getHttpAdapter().getInstance().set('trust proxy', 1)`.
 - This ensures that:
-  - Client IP addresses are accurately retrieved from `X-Forwarded-For` for Throttler rate limiting, brute-force mitigation, and audit trails.
   - `req.secure` and `X-Forwarded-Proto` accurately reflect client HTTPS connections.
   - Secure cookies (`secure: true`, `sameSite: 'lax'`, `httpOnly: true`) are properly enforced.
+
+### Visitor IP address
+- Rate limits and admin sessions use `clientIp()` (`src/common/utils/client-ip.util.ts`). On Render it reads `CF-Connecting-IP`, then `True-Client-IP`: the proxy sets both, and visitors cannot fake them.
+- `X-Forwarded-For` is never used, because it keeps whatever the visitor sent.
+- If the API moves to another host, change `clientIp()` first. Otherwise all visitors are counted as one.
 
 ---
 
@@ -100,17 +104,28 @@ Helmet middleware is registered globally with the following hardened policies:
 
 ## 7. Rate Limiting (Throttler) Tiers
 
-Rate limiting is enforced at the IP level via `@nestjs/throttler`:
+Limits are counted per logged-in customer, or per IP address for guests (per /64 network for IPv6). Guest IDs are not used, because anyone can make up a new one. Counts are kept in Redis, and in the server's memory while Redis is down.
 
-| Tier Name | Scope / Endpoint | Window | Limit |
-| :--- | :--- | :--- | :--- |
-| `otp-send-short` | Mobile & Email OTP send | 10 Minutes | 3 requests / IP |
-| `otp-send-long` | Mobile & Email OTP send | 1 Hour | 20 requests / IP |
-| `otp-verify` | OTP Verification attempts | 1 Hour | 20 attempts / IP |
-| `search` | Full-text search & suggestions | 1 Minute | 30 requests / IP |
-| `products` | Product catalog browsing | 1 Minute | 60 requests / IP |
-| `guest-cart` | Guest cart modifications | 1 Minute | 20 requests / IP |
-| `reviews-helpful` | Review helpful votes | 1 Minute | 20 requests / IP |
+**One-time codes, per phone number or email address** (`src/common/services/otp.service.ts`, counted in the database, with and without `+91` as one number):
+
+| Rule | Limit |
+| :--- | :--- |
+| Wait between codes | 60 seconds |
+| Codes per hour / per day | 5 / 10 |
+| Guesses per code | 5 |
+| Code is valid for | 5 minutes, one use, only the newest |
+
+**One-time codes, per IP address** (all send routes together, and all check routes together):
+
+| Rule | Limit |
+| :--- | :--- |
+| Send | 30 in 10 minutes, 100 an hour, 300 a day |
+| Check | 300 an hour |
+| Google login | 100 an hour |
+
+**Everything else** is listed in `src/common/throttler/throttlers.ts`. Many customers can share one mobile network address, so a guest address gets 5 times the allowance of one guest, for example 300 product requests a minute.
+
+Never limited: payment and courier webhooks, admin routes, health checks, and reads by our own website server (`x-site-secret`).
 
 ---
 

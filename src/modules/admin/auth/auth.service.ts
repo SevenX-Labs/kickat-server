@@ -17,6 +17,7 @@ import { EmailService } from '../../../common';
 import { Admin } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import { clientIp } from '../../../common/utils/client-ip.util';
 import { generateOtp } from '../../../common/utils/otp.util';
 import { Request } from 'express';
 
@@ -132,8 +133,7 @@ export class AuthService {
     );
 
     const refreshTokenHash = this.hashToken(refreshToken);
-    const ipAddress =
-      (req.headers['x-forwarded-for'] as string) || req.ip || undefined;
+    const ipAddress = clientIp(req);
     const userAgent = req.headers['user-agent'] || undefined;
     const expiresAt = new Date(Date.now() + refreshTokenMs);
 
@@ -250,8 +250,7 @@ export class AuthService {
     );
 
     const newRefreshTokenHash = this.hashToken(newRefreshToken);
-    const ipAddress =
-      (req.headers['x-forwarded-for'] as string) || req.ip || session.ipAddress;
+    const ipAddress = clientIp(req);
     const userAgent = req.headers['user-agent'] || session.userAgent;
     const newExpiresAt = new Date(Date.now() + refreshTokenMs);
 
@@ -261,7 +260,7 @@ export class AuthService {
       data: {
         refreshTokenHash: newRefreshTokenHash,
         expiresAt: newExpiresAt,
-        ipAddress: ipAddress || null,
+        ipAddress,
         userAgent: userAgent || null,
       },
     });

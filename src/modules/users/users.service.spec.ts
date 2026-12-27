@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { UsersService } from './users.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { EmailService, OtpCacheService } from '../../common';
+import { EmailService, OtpService } from '../../common';
 import { RedisService } from '../../common/redis/redis.service';
 
 describe('UsersService', () => {
@@ -9,7 +9,6 @@ describe('UsersService', () => {
 
   const mockPrismaService = {
     user: { findUnique: jest.fn(), update: jest.fn() },
-    otpLog: { count: jest.fn(), create: jest.fn(), aggregate: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
     product: { findFirst: jest.fn() },
     recentlyViewed: {
       upsert: jest.fn(),
@@ -26,7 +25,7 @@ describe('UsersService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         UsersService,
-        OtpCacheService,
+        { provide: OtpService, useValue: {} },
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: EmailService, useValue: mockEmailService },
         { provide: RedisService, useValue: { get: jest.fn().mockResolvedValue(null), set: jest.fn(), del: jest.fn(), delByPattern: jest.fn(), setNX: jest.fn().mockResolvedValue(true), releaseLock: jest.fn().mockResolvedValue(true), incr: jest.fn().mockResolvedValue(1), expire: jest.fn(), zincrby: jest.fn().mockResolvedValue('1'), zrevrange: jest.fn().mockResolvedValue([]), ping: jest.fn().mockResolvedValue(true) } },

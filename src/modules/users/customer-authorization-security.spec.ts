@@ -39,7 +39,7 @@ import { RazorpayService } from '../payments/razorpay.service';
 import { ReviewsService } from '../reviews/reviews.service';
 import { InAppService } from '../notifications/in-app.service';
 import { SearchService } from '../search/search.service';
-import { EmailService, OtpCacheService } from '../../common';
+import { EmailService, OtpService } from '../../common';
 import { RedisService } from '../../common/redis/redis.service';
 
 describe('Customer Authorization, IDOR, BOLA & Privilege Escalation Security Suite', () => {
@@ -200,13 +200,6 @@ describe('Customer Authorization, IDOR, BOLA & Privilege Escalation Security Sui
         update: jest.fn(),
         updateMany: jest.fn(),
       },
-      otpLog: {
-        findFirst: jest.fn(),
-        create: jest.fn(),
-        update: jest.fn(),
-        count: jest.fn().mockResolvedValue(0),
-        aggregate: jest.fn().mockResolvedValue({ _sum: { attempts: 0 } }),
-      },
       refreshToken: {
         findUnique: jest.fn(),
         create: jest.fn(),
@@ -221,12 +214,9 @@ describe('Customer Authorization, IDOR, BOLA & Privilege Escalation Security Sui
       sendEmail: jest.fn().mockResolvedValue({ success: true }),
     };
 
-    const mockOtpCacheService = {
-      isCooldownActive: jest.fn().mockReturnValue(false),
-      setCooldown: jest.fn(),
-      getOtpAttempts: jest.fn().mockReturnValue(0),
-      incrementOtpAttempts: jest.fn().mockReturnValue(1),
-      clearOtpAttempts: jest.fn(),
+    const mockOtpService = {
+      create: jest.fn().mockResolvedValue('123456'),
+      verify: jest.fn(),
     };
 
     const mockRazorpayService = {
@@ -271,7 +261,7 @@ describe('Customer Authorization, IDOR, BOLA & Privilege Escalation Security Sui
         AuthService,
         { provide: PrismaService, useValue: prismaMock },
         { provide: EmailService, useValue: mockEmailService },
-        { provide: OtpCacheService, useValue: mockOtpCacheService },
+        { provide: OtpService, useValue: mockOtpService },
         { provide: RazorpayService, useValue: mockRazorpayService },
         { provide: ConfigService, useValue: mockConfigService },
         { provide: JwtService, useValue: mockJwtService },
@@ -747,6 +737,7 @@ describe('Customer Authorization, IDOR, BOLA & Privilege Escalation Security Sui
             },
           },
         },
+        orderBy: { createdAt: 'desc' },
       });
     });
 
@@ -848,12 +839,6 @@ describe('Customer Authorization, IDOR, BOLA & Privilege Escalation Security Sui
 
     it('AuthService.verifyEmailOtp rejects linking email already registered to another user (BadRequestException)', async () => {
       const mockRes = { cookie: jest.fn() } as any;
-      prismaMock.otpLog.findFirst.mockResolvedValue({
-        id: 'otp-1',
-        otpHash: '$2b$10$mockhash',
-        expiresAt: new Date(Date.now() + 100000),
-        attempts: 0,
-      });
       jest.spyOn(require('bcrypt'), 'compare').mockResolvedValue(true as never);
 
       prismaMock.user.findFirst.mockResolvedValue({

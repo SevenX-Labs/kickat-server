@@ -12,7 +12,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Throttle, SkipThrottle } from '@nestjs/throttler';
+import { SkipThrottle } from '@nestjs/throttler';
 import * as fs from 'fs';
 import * as path from 'path';
 import { AuthService } from './auth.service';
@@ -99,22 +99,12 @@ export class AuthController {
     }
   }
 
-  @Throttle({
-    'otp-send-short': { limit: 3, ttl: 600000 },
-    'otp-send-long': { limit: 20, ttl: 3600000 },
-    'otp-verify': { limit: 10000, ttl: 3600000 },
-  })
   @Post('otp/send')
   @HttpCode(HttpStatus.OK)
   async sendOtp(@Body() dto: SendOtpDto) {
     return this.authService.sendOtp(dto);
   }
 
-  @Throttle({
-    'otp-send-short': { limit: 10000, ttl: 600000 },
-    'otp-send-long': { limit: 10000, ttl: 3600000 },
-    'otp-verify': { limit: 20, ttl: 3600000 },
-  })
   @Post('otp/verify')
   @HttpCode(HttpStatus.OK)
   async verifyOtp(
@@ -124,22 +114,12 @@ export class AuthController {
     return this.authService.verifyOtp(dto, res);
   }
 
-  @Throttle({
-    'otp-send-short': { limit: 3, ttl: 600000 },
-    'otp-send-long': { limit: 20, ttl: 3600000 },
-    'otp-verify': { limit: 10000, ttl: 3600000 },
-  })
   @Post('email-otp/send')
   @HttpCode(HttpStatus.OK)
   async sendEmailOtp(@Body() dto: SendEmailOtpDto) {
     return this.authService.sendEmailOtp(dto);
   }
 
-  @Throttle({
-    'otp-send-short': { limit: 10000, ttl: 600000 },
-    'otp-send-long': { limit: 10000, ttl: 3600000 },
-    'otp-verify': { limit: 20, ttl: 3600000 },
-  })
   @Post('email-otp/verify')
   @HttpCode(HttpStatus.OK)
   async verifyEmailOtp(

@@ -5,7 +5,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
-import { EmailService, OtpCacheService, OtpSmsService } from '../../common';
+import { EmailService, OtpService, OtpSmsService } from '../../common';
 
 @Module({
   imports: [
@@ -21,7 +21,7 @@ import { EmailService, OtpCacheService, OtpSmsService } from '../../common';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, EmailService, OtpCacheService, OtpSmsService],
-  exports: [AuthService, JwtStrategy, EmailService, OtpCacheService, OtpSmsService, PassportModule],
+  providers: [AuthService, JwtStrategy, EmailService, OtpService, OtpSmsService],
+  exports: [AuthService, JwtStrategy, EmailService, OtpService, OtpSmsService, PassportModule],
 })
 export class AuthModule {}

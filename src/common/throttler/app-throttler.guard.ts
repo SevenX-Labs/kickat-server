@@ -1,8 +1,6 @@
 import { createHash, timingSafeEqual } from 'crypto';
 import {
   ExecutionContext,
-  HttpException,
-  HttpStatus,
   Injectable,
   Logger,
 } from '@nestjs/common';
@@ -17,6 +15,12 @@ import {
 } from '@nestjs/throttler';
 import type { ThrottlerRequest } from '@nestjs/throttler/dist/throttler.guard.interface';
 import type { ThrottlerLimitDetail } from '@nestjs/throttler/dist/throttler.guard.interface';
+import { ipForLimits } from '../utils/client-ip.util';
+import { tooManyRequests } from '../utils/too-many-requests.util';
+import { GUESTS_PER_NETWORK } from './throttlers';
+
+const OTP_SEND_ROUTE = /\/(auth\/(email-)?otp\/send|users\/(email|mobile)\/send-verification)\/?$/;
+const OTP_VERIFY_ROUTE = /\/(auth\/(email-)?otp|users\/(email|mobile))\/verify\/?$/;
 
 /** HTTP methods that only read state and therefore get a wider allowance. */
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -47,34 +51,6 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     protected readonly reflector: Reflector,
   ) {
     super(options, storageService, reflector);
-  }
-
-  /**
-   * Extracts client IP safely honoring proxy headers.
-   */
-  private extractClientIp(req: Record<string, any>): string {
-    if (!req) return '127.0.0.1';
-
-    const xForwardedFor = req.headers?.['x-forwarded-for'];
-    if (typeof xForwardedFor === 'string' && xForwardedFor.trim()) {
-      const firstIp = xForwardedFor.split(',')[0].trim();
-      if (firstIp) return firstIp;
-    }
-
-    const xRealIp = req.headers?.['x-real-ip'];
-    if (typeof xRealIp === 'string' && xRealIp.trim()) {
-      return xRealIp.trim();
-    }
-
-    if (typeof req.ip === 'string' && req.ip.trim()) {
-      return req.ip.trim();
-    }
-
-    return (
-      req.socket?.remoteAddress ||
-      req.connection?.remoteAddress ||
-      '127.0.0.1'
-    );
   }
 
   /**
@@ -111,8 +87,7 @@ export class AppThrottlerGuard extends ThrottlerGuard {
    * Resolves the primary rate limit identity:
    * 1. Authenticated customer -> "user:<userId>", from the JwtAuthGuard result
    *    when available, otherwise from our own signature verification.
-   * 2. Guest with session -> "guest:<guestSessionId>:<ip>" (guest-session aware + IP protection)
-   * 3. Anonymous traffic -> "ip:<clientIp>"
+   * 2. Everyone else -> "ip:<network>". A guest ID is not used: anyone can make up a new one.
    *
    * SECURITY: never decode or trust an unverified Authorization JWT payload.
    */
@@ -144,26 +119,7 @@ export class AppThrottlerGuard extends ThrottlerGuard {
       return `user:${verifiedUserId}`;
     }
 
-    // 2. Guest session identity
-    const guestSessionId =
-      req?.body?.guestSessionId ||
-      req?.query?.guestSessionId ||
-      req?.params?.guestSessionId ||
-      req?.params?.sessionId ||
-      req?.headers?.['x-guest-session-id'];
-
-    const ip = this.extractClientIp(req);
-
-    if (
-      guestSessionId &&
-      typeof guestSessionId === 'string' &&
-      guestSessionId.trim()
-    ) {
-      return `guest:${guestSessionId.trim()}:${ip}`;
-    }
-
-    // 3. IP fallback for anonymous users
-    return `ip:${ip}`;
+    return `ip:${ipForLimits(req)}`;
   }
 
   /**
@@ -194,18 +150,13 @@ export class AppThrottlerGuard extends ThrottlerGuard {
       return true;
     }
 
-    // Webhooks should never be throttled
-    if (path.includes('/webhook')) {
+    // Payment and courier webhooks should never be throttled
+    if (/\/webhook(\/|$)/.test(path) || /\/shipping\/ekart\/?$/.test(path)) {
       return true;
     }
 
     // Health checks and readiness probes should never be throttled or hit Redis
-    if (
-      path === '/' ||
-      path.includes('/health') ||
-      path.includes('/ready') ||
-      path.includes('/metrics')
-    ) {
+    if (/^\/(health|ready|metrics)?\/?$/.test(path)) {
       return true;
     }
 
@@ -220,12 +171,12 @@ export class AppThrottlerGuard extends ThrottlerGuard {
   /**
    * Returns the request path without the query string, so that a user-supplied
    * query value (e.g. `?q=/cart`) can never make a route match a foreign
-   * throttler domain.
+   * throttler domain. In lower case, because routes also answer to /AUTH/OTP/SEND.
    */
   private extractPath(req: Record<string, any>): string {
     const raw: string = req?.originalUrl || req?.url || '';
     const queryStart = raw.indexOf('?');
-    return queryStart === -1 ? raw : raw.slice(0, queryStart);
+    return (queryStart === -1 ? raw : raw.slice(0, queryStart)).toLowerCase();
   }
 
   /**
@@ -239,10 +190,8 @@ export class AppThrottlerGuard extends ThrottlerGuard {
    * lower of the two silently became the real ceiling.
    */
   private resolveRouteThrottler(url: string, isRead: boolean): string | null {
-    if (url.includes('/otp') || url.includes('/verification')) {
-      // OTP routes are governed by the three otp-* throttlers together.
-      return 'otp';
-    }
+    if (OTP_SEND_ROUTE.test(url)) return 'otp-send';
+    if (OTP_VERIFY_ROUTE.test(url)) return 'otp-verify';
 
     if (url.includes('/cart/guest')) return 'guest-cart';
     if (url.includes('/cart')) return 'cart';
@@ -292,12 +241,9 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     const name = throttlerName || 'default';
     const owner = this.resolveRouteThrottler(url, isRead);
 
-    // All three otp-* windows apply together on OTP routes, and nothing else does.
-    if (owner === 'otp') {
-      return name.startsWith('otp-');
-    }
-    if (name.startsWith('otp-')) {
-      return false;
+    // The otp-send-* windows apply together
+    if (owner === 'otp-send') {
+      return name.startsWith('otp-send-');
     }
 
     return name === (owner ?? 'default');
@@ -310,6 +256,17 @@ export class AppThrottlerGuard extends ThrottlerGuard {
    * the mutations on the same resource.
    */
   private resolveEffectiveLimit(
+    throttlerName: string | undefined,
+    configuredLimit: number,
+    isAuthUser: boolean,
+    isRead: boolean,
+  ): number {
+    const perCustomer = this.limitPerCustomer(throttlerName, configuredLimit, isAuthUser, isRead);
+    const isForNetwork = throttlerName?.startsWith('otp-');
+    return isAuthUser || isForNetwork ? perCustomer : perCustomer * GUESTS_PER_NETWORK;
+  }
+
+  private limitPerCustomer(
     throttlerName: string | undefined,
     configuredLimit: number,
     isAuthUser: boolean,
@@ -359,7 +316,9 @@ export class AppThrottlerGuard extends ThrottlerGuard {
       return true;
     }
 
-    const tracker = await this.getTracker(req, context);
+    // Always by network for codes, or every new account would bring its own allowance
+    const isOtp = Boolean(throttler.name?.startsWith('otp-'));
+    const tracker = isOtp ? `ip:${ipForLimits(req)}` : await this.getTracker(req, context);
     const isAuthUser = tracker.startsWith('user:');
 
     const effectiveLimit = this.resolveEffectiveLimit(
@@ -373,6 +332,8 @@ export class AppThrottlerGuard extends ThrottlerGuard {
       ...requestProps,
       limit: effectiveLimit,
       getTracker: async () => tracker,
+      // All routes that send a code share one count, and so do all that check one
+      ...(isOtp && { generateKey: () => tracker }),
     });
   }
 
@@ -399,14 +360,6 @@ export class AppThrottlerGuard extends ThrottlerGuard {
 
     res?.header?.('Retry-After', String(retryAfter));
 
-    throw new HttpException(
-      {
-        message: `Too many requests. Please retry after ${retryAfter} second${
-          retryAfter === 1 ? '' : 's'
-        }.`,
-        retryAfter,
-      },
-      HttpStatus.TOO_MANY_REQUESTS,
-    );
+    throw tooManyRequests(retryAfter, 'Too many requests.');
   }
 }

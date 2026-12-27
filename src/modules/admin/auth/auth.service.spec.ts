@@ -414,8 +414,8 @@ describe('Admin AuthService', () => {
         .mockReturnValueOnce('new-refresh-token');
 
       const reqMock = {
-        headers: { 'user-agent': 'Chrome', 'x-forwarded-for': '10.0.0.1' },
-        ip: '10.0.0.1',
+        headers: { 'user-agent': 'Chrome', 'x-forwarded-for': '1.2.3.4' },
+        socket: { remoteAddress: '10.0.0.1' },
       } as any;
 
       const result = await service.refreshToken(validRefreshToken, reqMock);

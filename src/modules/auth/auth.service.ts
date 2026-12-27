@@ -19,13 +19,16 @@ import { LogoutAllDto } from './dto/logout-all.dto';
 import { OtpType, User } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
-import { generateOtp } from '../../common/utils/otp.util';
+import { ipForLimits } from '../../common/utils/client-ip.util';
+import { tooManyRequests } from '../../common/utils/too-many-requests.util';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { OAuth2Client } from 'google-auth-library';
 import { Response } from 'express';
-import { EmailService, OtpCacheService, OtpSmsService } from '../../common';
+import { EmailService, LruThrottlerStorage, OtpService, OtpSmsService } from '../../common';
 
 const REFRESH_ROTATION_GRACE_MS = 10_000;
+/** Per hour. Many customers can share one mobile network address. */
+const MAX_GOOGLE_LOGINS_PER_IP = 100;
 
 @Injectable()
 export class AuthService {
@@ -36,7 +39,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly emailService: EmailService,
-    private readonly otpCacheService: OtpCacheService,
+    private readonly otpService: OtpService,
     @Optional() private readonly otpSmsService?: OtpSmsService,
   ) {
     if (!this.otpSmsService) {
@@ -52,37 +55,6 @@ export class AuthService {
   }
 
   /**
-   * Fast, constant-time HMAC-SHA256 OTP hashing with pepper.
-   * Eliminates 70-130ms bcrypt CPU thread-pool blocking while preserving
-   * cryptographic resistance against rainbow tables.
-   */
-  private hashOtp(otp: string): string {
-    const pepper =
-      this.configService.get<string>('JWT_ACCESS_SECRET') ||
-      process.env.JWT_ACCESS_SECRET ||
-      'kickat_otp_secure_pepper_2026';
-    return crypto.createHmac('sha256', pepper).update(otp).digest('hex');
-  }
-
-  /**
-   * Verifies an OTP against a stored hash.
-   * Supports instant constant-time HMAC-SHA256 and gracefully falls back to bcrypt
-   * for existing in-flight OTPs or legacy test records.
-   */
-  private async verifyOtpHash(inputOtp: string, storedHash: string): Promise<boolean> {
-    if (!storedHash || !inputOtp) return false;
-
-    // Fast constant-time HMAC-SHA256 comparison for 64-character hex digests
-    if (storedHash.length === 64 && !storedHash.startsWith('$2')) {
-      const computed = this.hashOtp(inputOtp);
-      return crypto.timingSafeEqual(Buffer.from(computed), Buffer.from(storedHash));
-    }
-
-    // Graceful fallback to bcrypt for 60-character hashes ($2a$, $2b$) and legacy test mocks
-    return bcrypt.compare(inputOtp, storedHash);
-  }
-
-  /**
    * POST /auth/otp/send (Mobile SMS OTP)
    */
   async sendOtp(dto: SendOtpDto) {
@@ -92,52 +64,9 @@ export class AuthService {
       throw new BadRequestException('phone is required');
     }
 
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    const otp = await this.otpService.create(phone, OtpType.SMS);
 
-    // 1 & 2. Concurrently check cooldown and hourly rate limit (sub-5ms)
-    const [isCooldown, recentOtpCount] = await Promise.all([
-      this.otpCacheService.isCooldownActive(phone, 'phone'),
-      this.prisma.otpLog.count({
-        where: {
-          identifier: phone,
-          createdAt: { gte: oneHourAgo },
-        },
-      }),
-    ]);
-
-    if (isCooldown) {
-      throw new HttpException(
-        'Please wait 60 seconds before requesting another OTP',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    if (recentOtpCount >= 5) {
-      throw new HttpException(
-        'Rate limit exceeded — max 5 per hour per identifier',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    // 3. Generate 6-digit OTP with instant HMAC-SHA256 hashing (<0.01ms vs 130ms bcrypt)
-    const otp = generateOtp();
-    const otpHash = this.hashOtp(otp);
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minute expiry
-
-    // 4. Concurrently persist OTP and activate 60-second cooldown
-    await Promise.all([
-      this.prisma.otpLog.create({
-        data: {
-          identifier: phone,
-          otpHash,
-          type: OtpType.SMS,
-          expiresAt,
-        },
-      }),
-      this.otpCacheService.setCooldown(phone, 'phone', 60 * 1000),
-    ]);
-
-    // 5. Asynchronously dispatch mobile SMS OTP in the background (non-blocking for client)
+    // Asynchronously dispatch mobile SMS OTP in the background (non-blocking for client)
     this.logger.log(`[MOBILE OTP SENT] To: ${phone} | OTP: ${otp}`);
     void Promise.resolve(this.otpSmsService?.sendOtpSms(phone, otp)).catch((err) => {
       this.logger.error(`[OTP SMS BG ERROR] Failed to send SMS to ${phone}: ${err?.message || err}`);
@@ -158,88 +87,9 @@ export class AuthService {
       throw new BadRequestException('phone or identifier is required');
     }
 
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    await this.otpService.verify(targetIdentifier, OtpType.SMS, dto.otp);
 
-    // 1 & 2. Concurrently check hourly attempts & fetch latest active OTP in parallel
-    const [attemptsCount, latestOtp] = await Promise.all([
-      this.prisma.otpLog.aggregate({
-        where: {
-          identifier: targetIdentifier,
-          createdAt: { gte: oneHourAgo },
-        },
-        _sum: { attempts: true },
-      }),
-      this.prisma.otpLog.findFirst({
-        where: {
-          identifier: targetIdentifier,
-          type: OtpType.SMS,
-          isUsed: false,
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
-
-    const totalAttempts = attemptsCount._sum.attempts || 0;
-    if (totalAttempts >= 5) {
-      throw new HttpException(
-        'Too many attempts — max 5 per hour',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    if (!latestOtp || latestOtp.expiresAt < new Date()) {
-      throw new UnauthorizedException('Wrong or expired OTP');
-    }
-
-    // 3. Check per-OTP attempt limit (max 5 attempts per individual OTP)
-    const cachedAttempts = await this.otpCacheService.getOtpAttempts(latestOtp.id);
-    if (latestOtp.attempts >= 5 || cachedAttempts >= 5) {
-      await this.prisma.otpLog.update({
-        where: { id: latestOtp.id },
-        data: { isUsed: true },
-      });
-      throw new HttpException(
-        'Maximum verification attempts exceeded for this OTP. Please request a new OTP.',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    // 4. Verify OTP using instant constant-time HMAC comparison (with bcrypt backward compatibility)
-    const isMatch = await this.verifyOtpHash(dto.otp, latestOtp.otpHash);
-
-    if (!isMatch) {
-      const [updatedAttempts] = await Promise.all([
-        this.otpCacheService.incrementOtpAttempts(latestOtp.id),
-        this.prisma.otpLog.update({
-          where: { id: latestOtp.id },
-          data: { attempts: { increment: 1 } },
-        }),
-      ]);
-
-      if (updatedAttempts >= 5 || latestOtp.attempts + 1 >= 5) {
-        await this.prisma.otpLog.update({
-          where: { id: latestOtp.id },
-          data: { isUsed: true },
-        });
-        throw new HttpException(
-          'Maximum verification attempts exceeded for this OTP. Please request a new OTP.',
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
-      }
-
-      throw new UnauthorizedException('Wrong or expired OTP');
-    }
-
-    // 5. Successful verification: Invalidate OTP immediately and clear cache attempts concurrently
-    await Promise.all([
-      this.prisma.otpLog.update({
-        where: { id: latestOtp.id },
-        data: { isUsed: true },
-      }),
-      this.otpCacheService.clearOtpAttempts(latestOtp.id),
-    ]);
-
-    // 6. Check if user already exists
+    // Check if user already exists
     let user = await this.prisma.user.findFirst({
       where: { phone: targetIdentifier },
     });
@@ -266,53 +116,10 @@ export class AuthService {
    */
   async sendEmailOtp(dto: SendEmailOtpDto) {
     const email = dto.email.trim().toLowerCase();
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
 
-    // 1 & 2. Concurrently check cooldown and hourly rate limit (sub-5ms)
-    const [isCooldown, recentOtpCount] = await Promise.all([
-      this.otpCacheService.isCooldownActive(email, 'email'),
-      this.prisma.otpLog.count({
-        where: {
-          identifier: email,
-          type: OtpType.EMAIL,
-          createdAt: { gte: oneHourAgo },
-        },
-      }),
-    ]);
+    const otp = await this.otpService.create(email, OtpType.EMAIL);
 
-    if (isCooldown) {
-      throw new HttpException(
-        'Please wait 60 seconds before requesting another OTP',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    if (recentOtpCount >= 5) {
-      throw new HttpException(
-        'Rate limit exceeded — max 5 OTP requests per hour per email',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    // 3. Generate 6-digit OTP with instant HMAC-SHA256 hashing (<0.01ms vs 130ms bcrypt)
-    const otp = generateOtp();
-    const otpHash = this.hashOtp(otp);
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minute expiry
-
-    // 4. Concurrently persist OTP and activate 60-second cooldown
-    await Promise.all([
-      this.prisma.otpLog.create({
-        data: {
-          identifier: email,
-          otpHash,
-          type: OtpType.EMAIL,
-          expiresAt,
-        },
-      }),
-      this.otpCacheService.setCooldown(email, 'email', 60 * 1000),
-    ]);
-
-    // 5. Asynchronously send email in background (non-blocking for client)
+    // Asynchronously send email in background (non-blocking for client)
     void Promise.resolve(this.emailService.sendOtpEmail(email, otp)).catch((err) => {
       this.logger.error(`[EMAIL OTP BG ERROR] Failed to send email to ${email}: ${err?.message || err}`);
     });
@@ -328,87 +135,8 @@ export class AuthService {
    */
   async verifyEmailOtp(dto: VerifyEmailOtpDto, res: Response, currentUser?: any) {
     const email = dto.email.trim().toLowerCase();
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
 
-    // 1 & 2. Concurrently check hourly attempts & fetch latest active OTP in parallel
-    const [attemptsCount, latestOtp] = await Promise.all([
-      this.prisma.otpLog.aggregate({
-        where: {
-          identifier: email,
-          type: OtpType.EMAIL,
-          createdAt: { gte: oneHourAgo },
-        },
-        _sum: { attempts: true },
-      }),
-      this.prisma.otpLog.findFirst({
-        where: {
-          identifier: email,
-          type: OtpType.EMAIL,
-          isUsed: false,
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
-
-    const totalAttempts = attemptsCount._sum.attempts || 0;
-    if (totalAttempts >= 5) {
-      throw new HttpException(
-        'Too many attempts — max 5 per hour',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    if (!latestOtp || latestOtp.expiresAt < new Date()) {
-      throw new UnauthorizedException('Wrong or expired OTP');
-    }
-
-    // 3. Check per-OTP attempt limit (max 5 attempts per individual OTP)
-    const cachedAttempts = await this.otpCacheService.getOtpAttempts(latestOtp.id);
-    if (latestOtp.attempts >= 5 || cachedAttempts >= 5) {
-      await this.prisma.otpLog.update({
-        where: { id: latestOtp.id },
-        data: { isUsed: true },
-      });
-      throw new HttpException(
-        'Maximum verification attempts exceeded for this OTP. Please request a new OTP.',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    // 4. Verify OTP using instant constant-time HMAC comparison (with bcrypt backward compatibility)
-    const isMatch = await this.verifyOtpHash(dto.otp, latestOtp.otpHash);
-
-    if (!isMatch) {
-      const [updatedAttempts] = await Promise.all([
-        this.otpCacheService.incrementOtpAttempts(latestOtp.id),
-        this.prisma.otpLog.update({
-          where: { id: latestOtp.id },
-          data: { attempts: { increment: 1 } },
-        }),
-      ]);
-
-      if (updatedAttempts >= 5 || latestOtp.attempts + 1 >= 5) {
-        await this.prisma.otpLog.update({
-          where: { id: latestOtp.id },
-          data: { isUsed: true },
-        });
-        throw new HttpException(
-          'Maximum verification attempts exceeded for this OTP. Please request a new OTP.',
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
-      }
-
-      throw new UnauthorizedException('Wrong or expired OTP');
-    }
-
-    // 5. Successful verification: Invalidate OTP immediately and clear cache attempts concurrently
-    await Promise.all([
-      this.prisma.otpLog.update({
-        where: { id: latestOtp.id },
-        data: { isUsed: true },
-      }),
-      this.otpCacheService.clearOtpAttempts(latestOtp.id),
-    ]);
+    await this.otpService.verify(email, OtpType.EMAIL, dto.otp);
 
     // Case 1: Logged-in user linking/verifying their email
     if (currentUser?.id) {
@@ -464,7 +192,7 @@ export class AuthService {
     return this.generateTokensAndRespond(user, res, undefined, isNewUser);
   }
 
-  private readonly googleAuthIpMap = new Map<string, { count: number; resetAt: number }>();
+  private readonly googleLoginsByIp = new LruThrottlerStorage();
 
   getGoogleLoginUrl(): string {
     const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID');
@@ -481,26 +209,15 @@ export class AuthService {
    * POST /auth/google (Gmail Login)
    */
   async googleAuth(dto: GoogleAuthDto, req: any, res: Response) {
-    const clientIp =
-      req?.ip || req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || 'unknown-ip';
-    const now = Date.now();
-    const windowMs = 60 * 60 * 1000; // 1 hour
-
-    const rateRecord = this.googleAuthIpMap.get(clientIp);
-    if (rateRecord) {
-      if (now < rateRecord.resetAt) {
-        if (rateRecord.count >= 10) {
-          throw new HttpException(
-            'Rate limit exceeded — max 10 Google auth requests per hour per IP',
-            HttpStatus.TOO_MANY_REQUESTS,
-          );
-        }
-        rateRecord.count++;
-      } else {
-        this.googleAuthIpMap.set(clientIp, { count: 1, resetAt: now + windowMs });
-      }
-    } else {
-      this.googleAuthIpMap.set(clientIp, { count: 1, resetAt: now + windowMs });
+    const logins = await this.googleLoginsByIp.increment(
+      ipForLimits(req),
+      60 * 60 * 1000,
+      MAX_GOOGLE_LOGINS_PER_IP,
+      0,
+      'google-login',
+    );
+    if (logins.isBlocked) {
+      throw tooManyRequests(logins.timeToBlockExpire, 'Too many login attempts.');
     }
 
     const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID');
@@ -855,19 +572,12 @@ export class AuthService {
     };
   }
 
-  /**
-   * Scheduled job to purge expired or already used OTP logs every hour
-   */
+  /** The records are kept for a day, because the OTP limits count them. */
   @Cron(CronExpression.EVERY_HOUR)
   async cleanupExpiredOtpLogs() {
     try {
-      const result = await this.prisma.otpLog.deleteMany({
-        where: {
-          OR: [{ expiresAt: { lt: new Date() } }, { isUsed: true }],
-        },
-      });
-      this.logger.log(`[OTP CLEANUP] Purged ${result.count} expired/used OTP records.`);
-      return result;
+      const count = await this.otpService.deleteOldRecords();
+      this.logger.log(`[OTP CLEANUP] Purged ${count} old OTP records.`);
     } catch (error) {
       this.logger.error(`[OTP CLEANUP ERROR] Failed to purge OTP records: ${error?.message || error}`);
     }

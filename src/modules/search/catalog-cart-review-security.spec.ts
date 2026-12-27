@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ConflictException, INestApplication, ValidationPipe } from '@nestjs/common';
-import { ThrottlerModule, minutes, hours } from '@nestjs/throttler';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerModule } from '@nestjs/throttler';
 import request from 'supertest';
 import { SearchController } from './search.controller';
 import { SearchService } from './search.service';
@@ -10,6 +11,7 @@ import { CartController } from '../cart/cart.controller';
 import { CartService } from '../cart/cart.service';
 import { ReviewsController } from '../reviews/reviews.controller';
 import { ReviewsService } from '../reviews/reviews.service';
+import { AppThrottlerGuard, LruThrottlerStorage, OptionalJwtAuthGuard, THROTTLERS } from '../../common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 
@@ -102,43 +104,7 @@ describe('Public Search, Products, Guest Cart & Review Helpful Security Suite', 
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       imports: [
-        ThrottlerModule.forRoot([
-          {
-            name: 'otp-send-short',
-            ttl: minutes(10),
-            limit: 3,
-          },
-          {
-            name: 'otp-send-long',
-            ttl: hours(1),
-            limit: 20,
-          },
-          {
-            name: 'otp-verify',
-            ttl: hours(1),
-            limit: 20,
-          },
-          {
-            name: 'search',
-            ttl: minutes(1),
-            limit: 30,
-          },
-          {
-            name: 'products',
-            ttl: minutes(1),
-            limit: 60,
-          },
-          {
-            name: 'guest-cart',
-            ttl: minutes(1),
-            limit: 20,
-          },
-          {
-            name: 'reviews-helpful',
-            ttl: minutes(1),
-            limit: 20,
-          },
-        ]),
+        ThrottlerModule.forRoot({ throttlers: THROTTLERS, storage: new LruThrottlerStorage() }),
       ],
       controllers: [
         SearchController,
@@ -147,6 +113,7 @@ describe('Public Search, Products, Guest Cart & Review Helpful Security Suite', 
         ReviewsController,
       ],
       providers: [
+        { provide: APP_GUARD, useClass: AppThrottlerGuard },
         { provide: SearchService, useValue: mockSearchService },
         { provide: ProductsService, useValue: mockProductsService },
         { provide: CartService, useValue: mockCartService },
@@ -154,7 +121,10 @@ describe('Public Search, Products, Guest Cart & Review Helpful Security Suite', 
         { provide: JwtService, useValue: mockJwtService },
         { provide: ConfigService, useValue: mockConfigService },
       ],
-    }).compile();
+    })
+      .overrideGuard(OptionalJwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
@@ -167,50 +137,50 @@ describe('Public Search, Products, Guest Cart & Review Helpful Security Suite', 
     }
   });
 
-  describe('1. Search & Suggestions Rate Limiting (30 req / min / IP)', () => {
-    it('should limit GET /search to 30 requests per minute per IP, rejecting the 31st with 429', async () => {
+  describe('1. Search & Suggestions Rate Limiting (30 req / min for each of 5 guests per network)', () => {
+    it('should limit GET /search to 150 requests per minute per IP, rejecting the next with 429', async () => {
       const server = app.getHttpServer();
 
-      for (let i = 1; i <= 30; i++) {
+      for (let i = 1; i <= 150; i++) {
         const res = await request(server).get('/search?q=food');
         expect(res.status).toBe(200);
       }
 
-      // 31st request -> blocked with 429
-      const res31 = await request(server).get('/search?q=food');
-      expect(res31.status).toBe(429);
+      // 151st request -> blocked with 429
+      const res151 = await request(server).get('/search?q=food');
+      expect(res151.status).toBe(429);
     });
 
-    it('should limit GET /search/suggestions to 30 requests per minute per IP, rejecting the 31st with 429', async () => {
+    it('should limit GET /search/suggestions to 150 requests per minute per IP, rejecting the next with 429', async () => {
       const server = app.getHttpServer();
 
-      for (let i = 1; i <= 30; i++) {
+      for (let i = 1; i <= 150; i++) {
         const res = await request(server).get('/search/suggestions?q=cat');
         expect(res.status).toBe(200);
       }
 
-      // 31st request -> blocked with 429
-      const res31 = await request(server).get('/search/suggestions?q=cat');
-      expect(res31.status).toBe(429);
+      // 151st request -> blocked with 429
+      const res151 = await request(server).get('/search/suggestions?q=cat');
+      expect(res151.status).toBe(429);
     });
   });
 
-  describe('2. Products Catalog Rate Limiting (60 req / min / IP)', () => {
-    it('should limit GET /products to 60 requests per minute per IP, rejecting the 61st with 429', async () => {
+  describe('2. Products Catalog Rate Limiting (60 req / min for each of 5 guests per network)', () => {
+    it('should limit GET /products to 300 requests per minute per IP, rejecting the next with 429', async () => {
       const server = app.getHttpServer();
 
-      for (let i = 1; i <= 60; i++) {
+      for (let i = 1; i <= 300; i++) {
         const res = await request(server).get('/products');
         expect(res.status).toBe(200);
       }
 
-      // 61st request -> blocked with 429
-      const res61 = await request(server).get('/products');
-      expect(res61.status).toBe(429);
+      // 301st request -> blocked with 429
+      const res301 = await request(server).get('/products');
+      expect(res301.status).toBe(429);
     });
   });
 
-  describe('3. Guest Cart Rate Limiting (20 req / min / IP) & Validation', () => {
+  describe('3. Guest Cart Rate Limiting (20 req / min for each of 5 guests per network) & Validation', () => {
     it('should reject non-UUID guestSessionId with 400 Bad Request', async () => {
       const server = app.getHttpServer();
       const res = await request(server)
@@ -224,7 +194,7 @@ describe('Public Search, Products, Guest Cart & Review Helpful Security Suite', 
       expect(res.status).toBe(400);
     });
 
-    it('should limit POST /cart/guest to 20 requests per minute per IP, rejecting the 21st with 429', async () => {
+    it('should limit POST /cart/guest to 100 requests per minute per IP, rejecting the next with 429', async () => {
       const server = app.getHttpServer();
 
       const validGuestDto = {
@@ -233,14 +203,14 @@ describe('Public Search, Products, Guest Cart & Review Helpful Security Suite', 
         quantity: 1,
       };
 
-      for (let i = 1; i <= 20; i++) {
+      for (let i = 1; i <= 100; i++) {
         const res = await request(server).post('/cart/guest').send(validGuestDto);
         expect(res.status).toBe(201);
       }
 
-      // 21st request -> blocked with 429
-      const res21 = await request(server).post('/cart/guest').send(validGuestDto);
-      expect(res21.status).toBe(429);
+      // 101st request -> blocked with 429
+      const res101 = await request(server).post('/cart/guest').send(validGuestDto);
+      expect(res101.status).toBe(429);
     });
   });
 

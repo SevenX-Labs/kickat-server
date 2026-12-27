@@ -4,12 +4,11 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { OtpChannelType } from './dto/send-otp.dto';
-import { HttpException, HttpStatus, UnauthorizedException } from '@nestjs/common';
+import { UnauthorizedException } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
 
-import { EmailService, OtpCacheService } from '../../common';
-import { RedisService } from '../../common/redis/redis.service';
+import { EmailService, OtpService } from '../../common';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -17,22 +16,16 @@ describe('AuthService', () => {
   let jwtMock: any;
   let configMock: any;
   let emailMock: any;
-  let otpCacheService: OtpCacheService;
+  let otpMock: any;
 
   beforeEach(async () => {
     emailMock = {
       sendOtpEmail: jest.fn().mockResolvedValue(true),
     };
 
+    otpMock = { create: jest.fn().mockResolvedValue('123456'), verify: jest.fn(), deleteOldRecords: jest.fn() };
+
     prismaMock = {
-      otpLog: {
-        count: jest.fn(),
-        create: jest.fn(),
-        aggregate: jest.fn(),
-        findFirst: jest.fn(),
-        update: jest.fn(),
-        deleteMany: jest.fn(),
-      },
       user: {
         upsert: jest.fn(),
         findFirst: jest.fn(),
@@ -67,113 +60,65 @@ describe('AuthService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
-        OtpCacheService,
+        { provide: OtpService, useValue: otpMock },
         { provide: PrismaService, useValue: prismaMock },
         { provide: JwtService, useValue: jwtMock },
         { provide: ConfigService, useValue: configMock },
         { provide: EmailService, useValue: emailMock },
-        { provide: RedisService, useValue: { get: jest.fn().mockResolvedValue(null), set: jest.fn(), del: jest.fn(), delByPattern: jest.fn(), setNX: jest.fn().mockResolvedValue(true), releaseLock: jest.fn().mockResolvedValue(true), incr: jest.fn().mockResolvedValue(1), expire: jest.fn(), zincrby: jest.fn().mockResolvedValue('1'), zrevrange: jest.fn().mockResolvedValue([]), ping: jest.fn().mockResolvedValue(true) } },
       ],
     }).compile();
 
     service = module.get<AuthService>(AuthService);
-    otpCacheService = module.get<OtpCacheService>(OtpCacheService);
   });
 
   it('should be defined', () => {
     expect(service).toBeDefined();
   });
 
-  describe('sendOtp', () => {
-    it('should successfully generate and log Mobile OTP when rate limit is not exceeded', async () => {
-      prismaMock.otpLog.count.mockResolvedValue(2);
-      prismaMock.otpLog.create.mockResolvedValue({ id: '1' });
-
-      const result = await service.sendOtp({
-        phone: '+919876543210',
-        type: OtpChannelType.SMS,
-      });
-
-      expect(result.success).toBe(true);
-      expect(prismaMock.otpLog.create).toHaveBeenCalled();
-    });
-
-    it('should throw 429 when rate limit of 5 requests per hour is reached', async () => {
-      prismaMock.otpLog.count.mockResolvedValue(5);
-
-      await expect(
-        service.sendOtp({
-          phone: '+919876543210',
-          type: OtpChannelType.SMS,
-        }),
-      ).rejects.toThrow(
-        new HttpException(
-          'Rate limit exceeded — max 5 per hour per identifier',
-          HttpStatus.TOO_MANY_REQUESTS,
-        ),
-      );
-    });
-  });
-
   describe('verifyOtp', () => {
-    it('should throw 429 when total attempts exceed 5 per hour', async () => {
-      prismaMock.otpLog.aggregate.mockResolvedValue({ _sum: { attempts: 5 } });
-
+    it('does not log in with a wrong code', async () => {
+      otpMock.verify.mockRejectedValue(new UnauthorizedException('Wrong or expired OTP'));
       const mockRes: any = { cookie: jest.fn() };
       await expect(
-        service.verifyOtp(
-          {
-            identifier: '+919876543210',
-            otp: '123456',
-            type: OtpChannelType.SMS,
-          },
-          mockRes,
-        ),
-      ).rejects.toThrow(
-        new HttpException('Too many attempts — max 5 per hour', HttpStatus.TOO_MANY_REQUESTS),
-      );
+        service.verifyOtp({ phone: '+919876543210', otp: '654321', type: OtpChannelType.SMS }, mockRes),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(prismaMock.user.findFirst).not.toHaveBeenCalled();
+      expect(mockRes.cookie).not.toHaveBeenCalled();
     });
 
-    it('should throw 401 if OTP is expired or not found', async () => {
-      prismaMock.otpLog.aggregate.mockResolvedValue({ _sum: { attempts: 0 } });
-      prismaMock.otpLog.findFirst.mockResolvedValue(null);
-
+    it('logs in with the right code', async () => {
+      prismaMock.user.findFirst.mockResolvedValue({ id: 'user-1' });
+      prismaMock.user.update.mockResolvedValue({ id: 'user-1' });
       const mockRes: any = { cookie: jest.fn() };
-      await expect(
-        service.verifyOtp(
-          {
-            identifier: '+919876543210',
-            otp: '654321',
-            type: OtpChannelType.SMS,
-          },
-          mockRes,
-        ),
-      ).rejects.toThrow(UnauthorizedException);
+      const result = await service.verifyOtp({ phone: '+919876543210', otp: '123456' }, mockRes);
+      expect(result).toMatchObject({ success: true, isNewUser: false });
+      expect(mockRes.cookie).toHaveBeenCalled();
     });
   });
 
   describe('googleAuth rate limiting', () => {
-    it('should allow up to 10 requests per hour per IP and throw 429 on the 11th request', async () => {
-      const mockReq: any = { ip: '192.168.1.100' };
+    it('should allow 100 logins per hour for one network, whatever address its visitors claim to have', async () => {
+      const from = (claimed: string): any => ({
+        headers: { 'x-forwarded-for': claimed },
+        socket: { remoteAddress: '192.168.1.100' },
+      });
       const mockRes: any = { cookie: jest.fn() };
       const dto = { code: 'bad_code', redirectUri: 'http://localhost/callback' };
 
       jest.spyOn(OAuth2Client.prototype, 'getToken').mockRejectedValue(new Error('Invalid code') as never);
 
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 100; i++) {
         try {
-          await service.googleAuth(dto, mockReq, mockRes);
+          await service.googleAuth(dto, from(`10.0.0.${i}`), mockRes);
         } catch (err) {
           expect(err.status).not.toBe(429);
         }
       }
 
-      await expect(service.googleAuth(dto, mockReq, mockRes)).rejects.toThrow(
-        new HttpException(
-          'Rate limit exceeded — max 10 Google auth requests per hour per IP',
-          HttpStatus.TOO_MANY_REQUESTS,
-        ),
-      );
+      await expect(service.googleAuth(dto, from('10.0.1.1'), mockRes)).rejects.toMatchObject({
+        status: 429,
+        message: 'Too many login attempts. Please wait 60 minutes and try again.',
+      });
     });
   });
 
@@ -308,15 +253,9 @@ describe('AuthService', () => {
   });
 
   describe('cleanupExpiredOtpLogs', () => {
-    it('should purge expired or used OTP log entries', async () => {
-      prismaMock.otpLog.deleteMany.mockResolvedValue({ count: 4 });
-      const result = await service.cleanupExpiredOtpLogs();
-      expect(prismaMock.otpLog.deleteMany).toHaveBeenCalledWith({
-        where: {
-          OR: [{ expiresAt: { lt: expect.any(Date) } }, { isUsed: true }],
-        },
-      });
-      expect(result?.count).toBe(4);
+    it('does not stop the server when the database is unavailable', async () => {
+      otpMock.deleteOldRecords.mockRejectedValue(new Error('db down'));
+      await expect(service.cleanupExpiredOtpLogs()).resolves.toBeUndefined();
     });
   });
 });

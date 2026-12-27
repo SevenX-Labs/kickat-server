@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
-import { Throttle, SkipThrottle } from '@nestjs/throttler';
+import { SkipThrottle } from '@nestjs/throttler';
 import { Auth, CurrentUser } from '../../common';
 import { ProfileService } from '../profile/profile.service';
 import { UsersService } from './users.service';
@@ -41,11 +41,6 @@ export class UsersController {
     return this.usersService.getRecentlyViewed(userId);
   }
 
-  @Throttle({
-    'otp-send-short': { limit: 3, ttl: 600000 },
-    'otp-send-long': { limit: 20, ttl: 3600000 },
-    'otp-verify': { limit: 10000, ttl: 3600000 },
-  })
   @Post('email/send-verification')
   @HttpCode(HttpStatus.OK)
   async sendEmailVerification(
@@ -55,11 +50,6 @@ export class UsersController {
     return this.usersService.sendEmailVerification(userId, dto);
   }
 
-  @Throttle({
-    'otp-send-short': { limit: 10000, ttl: 600000 },
-    'otp-send-long': { limit: 10000, ttl: 3600000 },
-    'otp-verify': { limit: 20, ttl: 3600000 },
-  })
   @Post('email/verify')
   @HttpCode(HttpStatus.OK)
   async verifyEmail(
@@ -69,11 +59,6 @@ export class UsersController {
     return this.usersService.verifyEmail(userId, dto);
   }
 
-  @Throttle({
-    'otp-send-short': { limit: 3, ttl: 600000 },
-    'otp-send-long': { limit: 20, ttl: 3600000 },
-    'otp-verify': { limit: 10000, ttl: 3600000 },
-  })
   @Post('mobile/send-verification')
   @HttpCode(HttpStatus.OK)
   async sendMobileVerification(
@@ -83,11 +68,6 @@ export class UsersController {
     return this.usersService.sendMobileVerification(userId, dto);
   }
 
-  @Throttle({
-    'otp-send-short': { limit: 10000, ttl: 600000 },
-    'otp-send-long': { limit: 10000, ttl: 3600000 },
-    'otp-verify': { limit: 20, ttl: 3600000 },
-  })
   @Post('mobile/verify')
   @HttpCode(HttpStatus.OK)
   async verifyMobile(
