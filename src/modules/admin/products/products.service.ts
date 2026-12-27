@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RedisService } from '../../../common/redis/redis.service';
@@ -21,6 +22,9 @@ import {
 } from './dto/admin-product.dto';
 import { ProductStatusEnum, ProductType } from '@prisma/client';
 import { Prisma } from '@prisma/client';
+
+/** Prisma allows a save 5 seconds by default, too short for many images and variants */
+const SAVE_LIMITS = { maxWait: 10_000, timeout: 20_000 };
 
 const UUID_V4_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -846,7 +850,7 @@ export class ProductsService {
         const preparedVariants = await prepareVariantsForSave(dto.variants, this.uploadService);
 
     // 4. Create product in transaction
-    const createdProduct = await this.prisma.$transaction(async (tx) => {
+    const createdProduct = await this.saveAllOrNothing(async (tx) => {
       const product = await tx.product.create({
         data: {
           name: dto.name,
@@ -953,6 +957,37 @@ export class ProductsService {
       message: 'Product created successfully',
       data: enrichProductWithShipping(createdProduct),
     };
+  }
+
+  /**
+   * Runs a save as one unit: either every step is stored or none is.
+   */
+  private async saveAllOrNothing<T>(
+    save: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.prisma.$transaction(save, SAVE_LIMITS);
+    } catch (err: any) {
+      // P2028: the time limit was reached, and the database undid every step
+      if (err?.code === 'P2028') {
+        this.logger.error(`Product save took too long: ${err.message}`);
+        throw new ServiceUnavailableException(
+          'Saving took too long, so nothing was saved. Please try again.',
+        );
+      }
+      throw err;
+    }
+  }
+
+  private async readVariantStocks(
+    tx: Prisma.TransactionClient,
+    variantIds: string[],
+  ): Promise<Map<string, number>> {
+    const variants = await tx.productVariant.findMany({
+      where: { id: { in: variantIds } },
+      select: { id: true, stock: true },
+    });
+    return new Map(variants.map((v) => [v.id, v.stock]));
   }
 
   /**
@@ -1250,7 +1285,7 @@ export class ProductsService {
 
     const stockEvents: Array<{ productId: string; variantId?: string | null; previousStock: number; newStock: number }> = [];
 
-    const updatedProduct = await this.prisma.$transaction(async (tx) => {
+    const updatedProduct = await this.saveAllOrNothing(async (tx) => {
       // 1. Update main product fields
       await tx.product.update({
         where: { id },
@@ -1346,17 +1381,15 @@ export class ProductsService {
         await tx.productMedia.deleteMany({
           where: { productId: id },
         });
-        for (let i = 0; i < relocatedImages.length; i++) {
-          await tx.productMedia.create({
-            data: {
-              productId: id,
-              type: 'IMAGE',
-              url: relocatedImages[i],
-              thumbnailUrl: null,
-              order: i,
-            },
-          });
-        }
+        await tx.productMedia.createMany({
+          data: relocatedImages.map((url, i) => ({
+            productId: id,
+            type: 'IMAGE',
+            url,
+            thumbnailUrl: null,
+            order: i,
+          })),
+        });
       } else if (dto.media) {
         const providedMediaIds = dto.media
           .map((m) => m.id)
@@ -1381,18 +1414,23 @@ export class ProductsService {
                 order: m.order ?? i,
               },
             });
-          } else {
-            await tx.productMedia.create({
-              data: {
-                productId: id,
-                type: 'IMAGE',
-                url: m.url,
-                thumbnailUrl: m.thumbnailUrl || null,
-                order: m.order ?? i,
-              },
-            });
           }
         }
+        await tx.productMedia.createMany({
+          data: dto.media.flatMap((m, i) =>
+            m.id
+              ? []
+              : [
+                  {
+                    productId: id,
+                    type: 'IMAGE',
+                    url: m.url,
+                    thumbnailUrl: m.thumbnailUrl || null,
+                    order: m.order ?? i,
+                  },
+                ],
+          ),
+        });
       }
 
       // 2. Update variants if provided
@@ -1410,10 +1448,10 @@ export class ProductsService {
         });
 
         // Upsert variants
+        const previousStocks = await this.readVariantStocks(tx, providedVariantIds);
         for (const v of preparedVariants) {
           if (v.id) {
-            const curV = await tx.productVariant.findUnique({ where: { id: v.id }, select: { stock: true } });
-            const pStock = curV ? curV.stock : 0;
+            const pStock = previousStocks.get(v.id) ?? 0;
             const newVStock = v.stock ?? 0;
             await tx.productVariant.update({
               where: { id: v.id },
@@ -1512,18 +1550,23 @@ export class ProductsService {
                 order: m.order ?? i,
               },
             });
-          } else {
-            await tx.productMedia.create({
-              data: {
-                productId: id,
-                type: m.type || 'IMAGE',
-                url: m.url,
-                thumbnailUrl: m.thumbnailUrl || null,
-                order: m.order ?? i,
-              },
-            });
           }
         }
+        await tx.productMedia.createMany({
+          data: dto.media.flatMap((m, i) =>
+            m.id
+              ? []
+              : [
+                  {
+                    productId: id,
+                    type: m.type || 'IMAGE',
+                    url: m.url,
+                    thumbnailUrl: m.thumbnailUrl || null,
+                    order: m.order ?? i,
+                  },
+                ],
+          ),
+        });
       }
 
       return tx.product.findUnique({
@@ -1769,11 +1812,14 @@ export class ProductsService {
 
     const stockEvents: Array<{ productId: string; variantId?: string | null; previousStock: number; newStock: number }> = [];
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.saveAllOrNothing(async (tx) => {
       if (dto.variantStocks && dto.variantStocks.length > 0) {
+        const previousStocks = await this.readVariantStocks(
+          tx,
+          dto.variantStocks.map((vs) => vs.variantId),
+        );
         for (const vs of dto.variantStocks) {
-          const curV = await tx.productVariant.findUnique({ where: { id: vs.variantId }, select: { stock: true } });
-          const pStock = curV ? curV.stock : 0;
+          const pStock = previousStocks.get(vs.variantId) ?? 0;
           await tx.productVariant.update({
             where: { id: vs.variantId },
             data: { stock: vs.stock },

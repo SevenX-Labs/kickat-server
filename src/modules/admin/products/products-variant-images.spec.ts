@@ -36,6 +36,7 @@ describe("Product Variant Image Isolation & Normalization", () => {
       deleteMany: jest.fn(),
     },
     productMedia: {
+      createMany: jest.fn(),
       findFirst: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),

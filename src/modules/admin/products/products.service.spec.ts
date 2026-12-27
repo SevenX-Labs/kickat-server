@@ -47,6 +47,7 @@ describe('Admin ProductsService', () => {
       findMany: jest.fn().mockResolvedValue([]),
     },
     productMedia: {
+      createMany: jest.fn(),
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn(),
       update: jest.fn(),
