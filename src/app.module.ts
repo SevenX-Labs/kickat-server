@@ -10,6 +10,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 
 import { ScheduleModule } from '@nestjs/schedule';
+import { jobsEnabled } from './common/utils/jobs.util';
 import { ProfileModule } from './modules/profile/profile.module';
 import { HomeModule } from './modules/home/home.module';
 import { SearchModule } from './modules/search/search.module';
@@ -50,7 +51,7 @@ import { VaultModule as AdminVaultModule } from './modules/admin/vault/vault.mod
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     RedisModule,
-    ScheduleModule.forRoot(),
+    ScheduleModule.forRoot({ cronJobs: jobsEnabled() }),
     SiteRefreshModule,
     ThrottlerModule.forRootAsync({
       useFactory: (redis: RedisService) => ({

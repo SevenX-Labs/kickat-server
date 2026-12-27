@@ -1,5 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { AppService } from './app.service';
+import { jobsEnabled } from './common/utils/jobs.util';
 import { PrismaService } from './prisma/prisma.service';
 
 @Controller()
@@ -20,6 +21,7 @@ export class AppController {
       status: 'ok',
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
+      jobs: jobsEnabled(),
     };
   }
 
