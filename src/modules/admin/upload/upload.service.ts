@@ -1,8 +1,8 @@
 import {
   BadRequestException,
   Injectable,
-  InternalServerErrorException,
   Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
@@ -21,7 +21,7 @@ export interface UploadedFileResponse {
   size: number;
   sizeMb: string;
   mimetype: string;
-  storageProvider: 'supabase' | 'local';
+  storageProvider: 'supabase';
   bucket?: string;
 }
 
@@ -61,8 +61,7 @@ export class UploadService {
     const supabaseKey =
       this.configService.get<string>('SUPABASE_SERVICE_ROLE_KEY') ||
       this.configService.get<string>('SUPABASE_ANON_KEY') ||
-      this.configService.get<string>('SUPABASE_KEY') ||
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1zcHFkdXh2cnlwZXhhaGtreGp6Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTkzNjEzMiwiZXhwIjoyMTAxNTEyMTMyfQ.e9F0LhNIFfuWMsW9wH0idKDOD4yVKXJEFcjlBIBok4Y';
+      this.configService.get<string>('SUPABASE_KEY');
 
     if (supabaseUrl && supabaseKey) {
       this.supabaseClient = createClient(supabaseUrl, supabaseKey);
@@ -70,8 +69,8 @@ export class UploadService {
         `Supabase Storage initialized for bucket '${this.bucketName}' at ${supabaseUrl}`,
       );
     } else {
-      this.logger.warn(
-        `Supabase credentials incomplete. Uploads will fall back to local storage.`,
+      this.logger.error(
+        'No Supabase key is set (SUPABASE_SERVICE_ROLE_KEY), so image uploads will be refused.',
       );
     }
   }
@@ -167,7 +166,8 @@ export class UploadService {
   }
 
   /**
-   * Single file upload logic targeting Supabase bucket 'upload' with local fallback
+   * Uploads one file to Supabase. A failure is always reported: the server's own disk
+   * is wiped on every deploy, so an image must never be kept there instead.
    */
   async uploadSingleFile(
     file: MulterFile,
@@ -185,42 +185,38 @@ export class UploadService {
     const fileName = `${folderPrefix}${Date.now()}-${cleanFileName}-${randomUUID().substring(0, 8)}${ext}`;
     const fileSizeMb = (file.size / (1024 * 1024)).toFixed(2);
 
-    // Attempt Supabase Storage Upload if client configured
-    if (this.supabaseClient) {
-      try {
-        const { data, error } = await this.supabaseClient.storage
-          .from(this.bucketName)
-          .upload(fileName, file.buffer, {
-            contentType: file.mimetype,
-            upsert: true,
-          });
-
-        if (error) {
-          this.logger.error(`Supabase upload error: ${error.message}`, error);
-        } else if (data) {
-          const { data: publicUrlData } = this.supabaseClient.storage
-            .from(this.bucketName)
-            .getPublicUrl(fileName);
-
-          return {
-            success: true,
-            message: 'File uploaded successfully to Supabase Storage',
-            url: publicUrlData.publicUrl,
-            filename: fileName,
-            size: file.size,
-            sizeMb: `${fileSizeMb} MB`,
-            mimetype: file.mimetype,
-            storageProvider: 'supabase',
-            bucket: this.bucketName,
-          };
-        }
-      } catch (err) {
-        this.logger.error(`Supabase upload failed, using local fallback`, err);
-      }
+    if (!this.supabaseClient) {
+      throw new ServiceUnavailableException(
+        'Image storage is not set up on the server, so the image was not saved. Please contact your developer.',
+      );
     }
 
-    // Fallback to local storage
-    return this.saveFileLocally(file, fileName, fileSizeMb);
+    const bucket = this.supabaseClient.storage.from(this.bucketName);
+    try {
+      const { error } = await bucket.upload(fileName, file.buffer, {
+        contentType: file.mimetype,
+        upsert: true,
+      });
+      if (error) throw error;
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Supabase upload failed: ${reason}`);
+      throw new ServiceUnavailableException(
+        'The image could not be uploaded, so it was not saved. Please try again.',
+      );
+    }
+
+    return {
+      success: true,
+      message: 'File uploaded successfully to Supabase Storage',
+      url: bucket.getPublicUrl(fileName).data.publicUrl,
+      filename: fileName,
+      size: file.size,
+      sizeMb: `${fileSizeMb} MB`,
+      mimetype: file.mimetype,
+      storageProvider: 'supabase',
+      bucket: this.bucketName,
+    };
   }
 
   /**
@@ -256,50 +252,6 @@ export class UploadService {
       total: uploadedResults.length,
       files: uploadedResults,
     };
-  }
-
-  /**
-   * Save file to local uploads directory as a failsafe fallback
-   */
-  private async saveFileLocally(
-    file: MulterFile,
-    fileName: string,
-    fileSizeMb: string,
-  ): Promise<UploadedFileResponse> {
-    try {
-      const uploadDir = path.resolve(process.cwd(), 'uploads');
-      if (!fs.existsSync(uploadDir)) {
-        fs.mkdirSync(uploadDir, { recursive: true });
-      }
-
-      const filePath = path.join(uploadDir, fileName);
-      const parentDir = path.dirname(filePath);
-      if (!fs.existsSync(parentDir)) {
-        fs.mkdirSync(parentDir, { recursive: true });
-      }
-
-      await fs.promises.writeFile(filePath, file.buffer);
-
-      const serverPort = this.configService.get<string>('PORT') || '3000';
-      const fileUrl = `http://localhost:${serverPort}/uploads/${fileName}`;
-
-      return {
-        success: true,
-        message: 'File uploaded successfully to local storage (Fallback)',
-        url: fileUrl,
-        filename: fileName,
-        size: file.size,
-        sizeMb: `${fileSizeMb} MB`,
-        mimetype: file.mimetype,
-        storageProvider: 'local',
-      };
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      this.logger.error('Failed to save file locally', err);
-      throw new InternalServerErrorException(
-        `Failed to save uploaded file: ${errMsg}`,
-      );
-    }
   }
 
   /**

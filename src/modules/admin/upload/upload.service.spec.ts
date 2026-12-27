@@ -1,7 +1,8 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MulterFile } from './dto/upload.dto';
+import * as fs from 'fs';
 import { UploadService } from './upload.service';
 
 describe('UploadService', () => {
@@ -10,7 +11,6 @@ describe('UploadService', () => {
   const mockConfigService = {
     get: jest.fn((key: string) => {
       if (key === 'SUPABASE_STORAGE_BUCKET') return 'upload';
-      if (key === 'SUPABASE_URL') return null; // Force local or mock fallback
       return null;
     }),
   };
@@ -117,6 +117,54 @@ describe('UploadService', () => {
       expect(() =>
         service.validateFile(pdfFile, undefined, undefined, 'product'),
       ).toThrow(/Invalid file type/);
+    });
+  });
+
+  describe('When an image cannot be stored', () => {
+    const useStorage = (upload: jest.Mock) => {
+      (service as any).supabaseClient = {
+        storage: {
+          from: () => ({
+            upload,
+            getPublicUrl: (name: string) => ({
+              data: { publicUrl: `https://cdn/${name}` },
+            }),
+          }),
+        },
+      };
+    };
+    let writeFile: jest.SpyInstance;
+
+    beforeEach(() => {
+      writeFile = jest.spyOn(fs.promises, 'writeFile').mockResolvedValue();
+    });
+    afterEach(() => {
+      expect(writeFile).not.toHaveBeenCalled();
+      writeFile.mockRestore();
+    });
+
+    it('refuses the upload when no Supabase key is set', async () => {
+      const upload = service.uploadSingleFile(createMockFile(0.1));
+      await expect(upload).rejects.toThrow(ServiceUnavailableException);
+      await expect(upload).rejects.toThrow(/not set up/);
+      expect(service.getUploadConfig().config.supabaseConnected).toBe(false);
+    });
+
+    it.each([
+      ['refuses it', jest.fn().mockResolvedValue({ data: null, error: new Error('Invalid key') })],
+      ['cannot be reached', jest.fn().mockRejectedValue(new Error('fetch failed'))],
+    ])('reports an error when Supabase %s', async (_case, upload) => {
+      useStorage(upload);
+      const result = service.uploadSingleFile(createMockFile(0.1));
+      await expect(result).rejects.toThrow(ServiceUnavailableException);
+      await expect(result).rejects.toThrow(/could not be uploaded/);
+    });
+
+    it('returns the Supabase address when the upload works', async () => {
+      useStorage(jest.fn().mockResolvedValue({ data: {}, error: null }));
+      const result = await service.uploadSingleFile(createMockFile(0.1), undefined, undefined, 'products');
+      expect(result.url).toMatch(/^https:\/\/cdn\/products\//);
+      expect(result.storageProvider).toBe('supabase');
     });
   });
 
