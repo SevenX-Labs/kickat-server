@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
 import { CacheKeys } from '../../common/redis/cache-keys';
+import { sanitizeProductsForCustomer } from '../../common/utils/pricing.util';
 import {
   CategoryProductsQueryDto,
   ProductSortEnum,
@@ -26,9 +27,27 @@ export class HomeService {
   ) {}
 
   /**
+   * The home feed cache is shared by every customer and holds VIP prices, so
+   * they are removed per request, on the way out.
+   */
+  private toCustomerHomeFeed<
+    P extends Record<string, unknown>,
+    T extends { data: { trendingProducts: P[]; bestSellers: P[] } },
+  >(feed: T, isVip: boolean) {
+    return {
+      ...feed,
+      data: {
+        ...feed.data,
+        trendingProducts: sanitizeProductsForCustomer(feed.data.trendingProducts, isVip),
+        bestSellers: sanitizeProductsForCustomer(feed.data.bestSellers, isVip),
+      },
+    };
+  }
+
+  /**
    * GET /home (Home feed aggregator)
    */
-  async getHomeData(petId?: string) {
+  async getHomeData(petId?: string, isVip: boolean = false) {
     let petSpeciesFilter: any = undefined;
 
     if (petId) {
@@ -42,7 +61,7 @@ export class HomeService {
 
     const cacheKey = CacheKeys.homeFeed(petSpeciesFilter);
     const cached = await this.redis.get<any>(cacheKey);
-    if (cached) return cached;
+    if (cached) return this.toCustomerHomeFeed(cached, isVip);
 
     const [banners, categories, trendingProducts, bestSellers, testimonials] =
       await Promise.all([
@@ -91,7 +110,7 @@ export class HomeService {
     };
 
     await this.redis.set(cacheKey, result, 300);
-    return result;
+    return this.toCustomerHomeFeed(result, isVip);
   }
 
   /**
@@ -270,7 +289,7 @@ export class HomeService {
   /**
    * GET /products/trending
    */
-  async getTrendingProducts(query: ProductsTrendingQueryDto) {
+  async getTrendingProducts(query: ProductsTrendingQueryDto, isVip: boolean = false) {
     const page = query.page || 1;
     const limit = query.limit || 10;
     const skip = (page - 1) * limit;
@@ -298,14 +317,14 @@ export class HomeService {
         limit,
         totalPages: Math.ceil(total / limit),
       },
-      products,
+      products: sanitizeProductsForCustomer(products, isVip),
     };
   }
 
   /**
    * GET /products/best-sellers
    */
-  async getBestSellers(query: ProductsBestSellersQueryDto) {
+  async getBestSellers(query: ProductsBestSellersQueryDto, isVip: boolean = false) {
     const page = query.page || 1;
     const limit = query.limit || 10;
     const skip = (page - 1) * limit;
@@ -334,14 +353,14 @@ export class HomeService {
         limit,
         totalPages: Math.ceil(total / limit),
       },
-      products,
+      products: sanitizeProductsForCustomer(products, isVip),
     };
   }
 
   /**
    * GET /products/recommended
    */
-  async getRecommendedProducts(userId?: string, petId?: string) {
+  async getRecommendedProducts(userId?: string, petId?: string, isVip: boolean = false) {
     let targetSpecies: any = undefined;
 
     if (petId) {
@@ -373,14 +392,14 @@ export class HomeService {
 
     return {
       success: true,
-      products,
+      products: sanitizeProductsForCustomer(products, isVip),
     };
   }
 
   /**
    * GET /products/buy-again
    */
-  async getBuyAgainProducts(userId: string, limit: number = 10) {
+  async getBuyAgainProducts(userId: string, limit: number = 10, isVip: boolean = false) {
     const pastOrderItems = await this.prisma.orderItem.findMany({
       where: {
         order: {
@@ -445,7 +464,7 @@ export class HomeService {
 
     return {
       success: true,
-      products,
+      products: sanitizeProductsForCustomer(products, isVip),
     };
   }
 

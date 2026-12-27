@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { sanitizeProductsForCustomer } from '../../common/utils/pricing.util';
 import {
   CategoryProductsQueryDto,
   ProductSortEnum,
@@ -111,6 +112,7 @@ export class CategoriesService {
   async getCategoryProducts(
     id: string,
     query: CategoryProductsQueryDto,
+    isVip: boolean = false,
   ) {
     const isUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -191,7 +193,7 @@ export class CategoriesService {
         limit,
         totalPages: Math.ceil(total / limit),
       },
-      products,
+      products: sanitizeProductsForCustomer(products, isVip),
     };
   }
 }

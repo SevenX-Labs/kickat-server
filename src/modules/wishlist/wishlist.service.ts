@@ -13,6 +13,26 @@ import { AddToWishlistDto } from "./dto/add-to-wishlist.dto";
 export class WishlistService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private async isCustomerVip(userId: string): Promise<boolean> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { isVip: true },
+    });
+    return Boolean(user?.isVip);
+  }
+
+  /** Removes VIP prices from a wishlist entry unless the customer is a VIP. */
+  private toCustomerEntry(entry: any, isVip: boolean) {
+    if (isVip) return entry;
+    return {
+      ...entry,
+      product: sanitizeProductForCustomer(entry.product, false),
+      variant: entry.variant
+        ? sanitizeProductForCustomer(entry.variant, false)
+        : null,
+    };
+  }
+
   /**
    * GET /wishlist
    */
@@ -21,11 +41,8 @@ export class WishlistService {
     const limit = query.limit || 10;
     const skip = (page - 1) * limit;
 
-    const [user, items, total] = await Promise.all([
-      this.prisma.user.findUnique({
-        where: { id: userId },
-        select: { isVip: true },
-      }),
+    const [isVip, items, total] = await Promise.all([
+      this.isCustomerVip(userId),
       this.prisma.wishlistItem.findMany({
         where: { userId },
         orderBy: { createdAt: "desc" },
@@ -43,20 +60,6 @@ export class WishlistService {
       this.prisma.wishlistItem.count({ where: { userId } }),
     ]);
 
-    const isVip = Boolean(user?.isVip);
-    const sanitizedItems = isVip
-      ? items
-      : items.map((entry: any) => ({
-          ...entry,
-          product: sanitizeProductForCustomer(entry.product, false),
-          variant: entry.variant
-            ? (() => {
-                const { vipPrice: _ignored, ...rest } = entry.variant;
-                return rest;
-              })()
-            : null,
-        }));
-
     return {
       success: true,
       meta: {
@@ -65,7 +68,7 @@ export class WishlistService {
         limit,
         totalPages: Math.ceil(total / limit),
       },
-      items: sanitizedItems,
+      items: items.map((entry) => this.toCustomerEntry(entry, isVip)),
     };
   }
 
@@ -121,10 +124,11 @@ export class WishlistService {
       },
     });
 
+    const isVip = await this.isCustomerVip(userId);
     return {
       success: true,
       message: "Product added to wishlist",
-      item,
+      item: this.toCustomerEntry(item, isVip),
     };
   }
 

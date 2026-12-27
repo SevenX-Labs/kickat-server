@@ -10,8 +10,8 @@ import { SettingsService } from '../admin/settings/settings.service';
 import { ShippingService } from '../admin/shipping/shipping.service';
 import { PaymentsService } from '../payments/payments.service';
 import { ConfigService } from '@nestjs/config';
-import { BadRequestException, ConflictException } from '@nestjs/common';
-import { CheckoutPaymentMethodEnum } from './dto/place-order.dto';
+import { BadRequestException, ConflictException, ValidationPipe } from '@nestjs/common';
+import { CheckoutPaymentMethodEnum, PlaceOrderDto } from './dto/place-order.dto';
 
 describe('CheckoutService - Phase 3 Safety Audit & Pre-Order Guard', () => {
   let service: CheckoutService;
@@ -370,6 +370,62 @@ describe('CheckoutService - Phase 3 Safety Audit & Pre-Order Guard', () => {
       expect(res.success).toBe(true);
       expect(res.orderId).toBe('ord-1');
       expect(prisma.$transaction).toHaveBeenCalled();
+    });
+  });
+
+  describe('4. placeOrder() - VIP prices', () => {
+    const vipProduct = { ...mockCartItems[0].product, vipPrice: 600 };
+    const order = {
+      addressId: mockAddressId,
+      paymentMethod: CheckoutPaymentMethodEnum.COD,
+    };
+    const orderedItem = () =>
+      JSON.parse(JSON.stringify(prisma.order.create.mock.calls[0][0].data));
+
+    beforeEach(() => {
+      prisma.cartItem.findMany.mockResolvedValue([
+        { ...mockCartItems[0], product: vipProduct },
+      ]);
+    });
+
+    it('charges a normal customer the selling price', async () => {
+      prisma.user = { findUnique: jest.fn().mockResolvedValue({ isVip: false }) };
+      await service.placeOrder(mockUserId, mockIdempotencyKey, order);
+
+      expect(orderedItem().grandTotal).toBe(800);
+      expect(JSON.stringify(orderedItem())).not.toContain('600');
+    });
+
+    it('charges a VIP customer the VIP price', async () => {
+      prisma.user = { findUnique: jest.fn().mockResolvedValue({ isVip: true }) };
+      await service.placeOrder(mockUserId, mockIdempotencyKey, order);
+
+      expect(orderedItem().grandTotal).toBe(600);
+    });
+
+    it('rejects an order when a normal customer expects the VIP total', async () => {
+      prisma.user = { findUnique: jest.fn().mockResolvedValue({ isVip: false }) };
+
+      await expect(
+        service.placeOrder(mockUserId, mockIdempotencyKey, { ...order, expectedTotal: 600 }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.order.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['price', { price: 600 }],
+      ['vipPrice', { vipPrice: 600 }],
+      ['isVip', { isVip: true }],
+      ['a price inside buyNowItem', {
+        buyNowItem: { productId: '3f0c1f43-6d9b-4a57-9a35-1d1f6a1f0001', quantity: 1, price: 600 },
+      }],
+    ])('rejects a request that sends %s', async (_name, extra) => {
+      const pipe = new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true });
+      const metadata = { type: 'body' as const, metatype: PlaceOrderDto };
+      const valid = { ...order, addressId: '3f0c1f43-6d9b-4a57-9a35-1d1f6a1f0003' };
+
+      await expect(pipe.transform(valid, metadata)).resolves.toBeDefined();
+      await expect(pipe.transform({ ...valid, ...extra }, metadata)).rejects.toThrow(BadRequestException);
     });
   });
 });

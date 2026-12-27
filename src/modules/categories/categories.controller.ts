@@ -1,4 +1,5 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import { CurrentUser, OptionalJwtAuthGuard } from '../../common';
 import { CategoriesService } from './categories.service';
 import { CategoryParamDto } from './dto/category-param.dto';
 import { CategoryProductsQueryDto } from './dto/category-products-query.dto';
@@ -34,11 +35,17 @@ export class CategoriesController {
   /**
    * GET /categories/:id/products
    */
+  @UseGuards(OptionalJwtAuthGuard)
   @Get(':id/products')
   async getCategoryProducts(
     @Param() params: CategoryParamDto,
     @Query() query: CategoryProductsQueryDto,
+    @CurrentUser() user?: { isVip?: boolean } | null,
   ) {
-    return this.categoriesService.getCategoryProducts(params.id, query);
+    return this.categoriesService.getCategoryProducts(
+      params.id,
+      query,
+      Boolean(user?.isVip),
+    );
   }
 }

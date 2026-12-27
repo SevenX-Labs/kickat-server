@@ -75,7 +75,7 @@ describe('CategoriesController', () => {
       const result = await controller.getCategoryProducts({ id: 'cat-1' }, query);
 
       expect(result).toBe(expectedResult);
-      expect(mockCategoriesService.getCategoryProducts).toHaveBeenCalledWith('cat-1', query);
+      expect(mockCategoriesService.getCategoryProducts).toHaveBeenCalledWith('cat-1', query, false);
     });
   });
 });

@@ -7,6 +7,9 @@ describe("WishlistService", () => {
   let service: WishlistService;
 
   const mockPrismaService = {
+    user: {
+      findUnique: jest.fn(),
+    },
     wishlistItem: {
       findMany: jest.fn(),
       count: jest.fn(),

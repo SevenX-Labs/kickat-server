@@ -9,6 +9,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { sanitizeProductForCustomer } from '../../common/utils/pricing.util';
 import { EmailService, OtpCacheService, OtpSmsService } from '../../common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -144,10 +145,8 @@ export class UsersService {
       data: views
         .filter((v) => v.product !== null && v.product.status === 'ACTIVE')
         .map((v) => {
-          const prod = { ...v.product } as any;
-          if (!isVip) delete prod.vipPrice;
           return {
-            ...prod,
+            ...sanitizeProductForCustomer(v.product, isVip),
             viewedAt: v.createdAt,
           };
         }),

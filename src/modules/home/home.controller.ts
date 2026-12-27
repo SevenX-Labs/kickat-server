@@ -20,7 +20,7 @@ import { BlogsQueryDto } from './dto/blogs-query.dto';
 import { UuidParamDto } from './dto/uuid-param.dto';
 import { BlogSlugParamDto } from './dto/blog-slug-param.dto';
 import { ReorderDto } from '../orders/dto/reorder.dto';
-import { Auth, CurrentUser } from '../../common';
+import { Auth, CurrentUser, OptionalJwtAuthGuard } from '../../common';
 
 @Controller()
 export class HomeController {
@@ -29,9 +29,13 @@ export class HomeController {
   /**
    * GET /home
    */
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('home')
-  async getHome(@Query() query: HomeQueryDto) {
-    return this.homeService.getHomeData(query.petId);
+  async getHome(
+    @Query() query: HomeQueryDto,
+    @CurrentUser() user?: { isVip?: boolean } | null,
+  ) {
+    return this.homeService.getHomeData(query.petId, Boolean(user?.isVip));
   }
 
   /**
@@ -56,28 +60,41 @@ export class HomeController {
   /**
    * GET /products/trending
    */
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('products/trending')
-  async getTrendingProducts(@Query() query: ProductsTrendingQueryDto) {
-    return this.homeService.getTrendingProducts(query);
+  async getTrendingProducts(
+    @Query() query: ProductsTrendingQueryDto,
+    @CurrentUser() user?: { isVip?: boolean } | null,
+  ) {
+    return this.homeService.getTrendingProducts(query, Boolean(user?.isVip));
   }
 
   /**
    * GET /products/best-sellers
    */
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('products/best-sellers')
-  async getBestSellers(@Query() query: ProductsBestSellersQueryDto) {
-    return this.homeService.getBestSellers(query);
+  async getBestSellers(
+    @Query() query: ProductsBestSellersQueryDto,
+    @CurrentUser() user?: { isVip?: boolean } | null,
+  ) {
+    return this.homeService.getBestSellers(query, Boolean(user?.isVip));
   }
 
   /**
    * GET /products/recommended
    */
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('products/recommended')
   async getRecommendedProducts(
-    @CurrentUser('id') userId?: string,
+    @CurrentUser() user?: { id?: string; isVip?: boolean } | null,
     @Query() query?: ProductsRecommendedQueryDto,
   ) {
-    return this.homeService.getRecommendedProducts(userId, query?.petId);
+    return this.homeService.getRecommendedProducts(
+      user?.id,
+      query?.petId,
+      Boolean(user?.isVip),
+    );
   }
 
   /**
@@ -86,10 +103,14 @@ export class HomeController {
   @Auth()
   @Get('products/buy-again')
   async getBuyAgainProducts(
-    @CurrentUser('id') userId: string,
+    @CurrentUser() user: { id: string; isVip?: boolean },
     @Query() query: ProductsBuyAgainQueryDto,
   ) {
-    return this.homeService.getBuyAgainProducts(userId, query.limit);
+    return this.homeService.getBuyAgainProducts(
+      user.id,
+      query.limit,
+      Boolean(user.isVip),
+    );
   }
 
   /**
