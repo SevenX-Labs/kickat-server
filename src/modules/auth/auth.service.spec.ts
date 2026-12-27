@@ -269,6 +269,10 @@ describe('AuthService', () => {
       const graceResult = await service.refreshToken(tokenAString, mockRes);
       expect(graceResult.success).toBe(true);
       expect(tokenBRecord?.isRevoked).toBe(false);
+      // Without its own id, a token made in the same second would be identical, which the database refuses
+      const tokenIds = jwtMock.sign.mock.calls.map(([, options]: any) => options.jwtid).filter(Boolean);
+      expect(tokenIds).toHaveLength(2);
+      expect(new Set(tokenIds).size).toBe(2);
 
       // STEP 2: Replay Token A after the grace window (token reuse attempt!)
       tokenBRecord!.createdAt = new Date(Date.now() - 11_000);

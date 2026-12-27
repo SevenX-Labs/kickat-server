@@ -815,6 +815,8 @@ export class AuthService {
       {
         secret: refreshTokenSecret,
         expiresIn: refreshTokenExpiresIn as any,
+        // Two tabs opened in the same second would otherwise get the same token, and an error
+        jwtid: crypto.randomUUID(),
       },
     );
 
