@@ -1149,6 +1149,43 @@ export class DashboardService {
   }
 
   /**
+   * Paid orders whose refund failed and whose customer still has no money back.
+   *
+   * The order's payment status decides, not a newer refund record: the admin
+   * "Refund" button only writes a record and does not send money.
+   */
+  async getFailedRefunds() {
+    const orders = await this.prisma.order.findMany({
+      where: {
+        paymentStatus: PaymentStatusEnum.COMPLETED,
+        refundAudits: { some: { status: 'FAILED' } },
+      },
+      select: {
+        id: true,
+        orderNumber: true,
+        refundAudits: {
+          where: { status: 'FAILED' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { amount: true, failureReason: true, failedAt: true },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    return {
+      success: true,
+      data: orders.map(({ id, orderNumber, refundAudits: [failed] }) => ({
+        orderId: id,
+        orderNumber,
+        amount: failed.amount,
+        reason: failed.failureReason,
+        failedAt: failed.failedAt,
+      })),
+    };
+  }
+
+  /**
    * Update Sales Targets (PATCH /api/v1/admin/dashboard/targets)
    */
   async updateSalesTargets(dto: UpdateSalesTargetsDto) {

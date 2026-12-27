@@ -450,6 +450,50 @@ export class NotificationsService {
     });
   }
 
+  /**
+   * Emails the store admins about something that needs a person: a failed
+   * refund, a failed pickup, a low courier wallet. Sent once per key.
+   * Never throws and never delays the caller.
+   */
+  async alertAdmins(params: {
+    key: string;
+    subject: string;
+    message: string;
+  }): Promise<void> {
+    try {
+      const fixed = process.env.ADMIN_ALERT_EMAIL?.trim();
+      const recipients = fixed
+        ? [fixed]
+        : (
+            await this.prisma.admin.findMany({
+              where: { isActive: true, isBlocked: false },
+              select: { email: true },
+              orderBy: { createdAt: 'asc' },
+            })
+          ).map((admin) => admin.email);
+
+      for (const [i, recipient] of recipients.entries()) {
+        const providerMessageId = `admin_alert_${params.key}_${i}`;
+        const sent = await this.prisma.notificationLog.findFirst({
+          where: { providerMessageId, status: 'SENT' },
+        });
+        if (sent) continue;
+        await this.emailService.sendEmail({
+          recipient,
+          subject: params.subject,
+          // Contains text from Razorpay or Delhivery and goes into HTML.
+          body: params.message.replace(/[<>]/g, ''),
+          templateCode: 'ADMIN_ALERT',
+          providerMessageId,
+        });
+      }
+    } catch (err: any) {
+      this.logger.error(
+        `Admin alert ${params.key} not sent: ${err?.message || err}`,
+      );
+    }
+  }
+
   async getUserNotifications(userId: string, page = 1, limit = 10) {
     return this.inAppService.getUserNotifications(userId, page, limit);
   }

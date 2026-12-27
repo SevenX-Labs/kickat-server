@@ -90,7 +90,7 @@ describe('PaymentsService', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
-        { provide: NotificationsService, useValue: { notifyOrderPlaced: jest.fn(), notifyPaymentSuccess: jest.fn(), notifyPaymentFailed: jest.fn(), notifyOrderStatusChange: jest.fn(), notifyReturnStatus: jest.fn(), notifyRefundStatus: jest.fn(), sendEventNotification: jest.fn() } },
+        { provide: NotificationsService, useValue: { notifyOrderPlaced: jest.fn(), notifyPaymentSuccess: jest.fn(), notifyPaymentFailed: jest.fn(), notifyOrderStatusChange: jest.fn(), notifyReturnStatus: jest.fn(), notifyRefundStatus: jest.fn(), alertAdmins: jest.fn(), sendEventNotification: jest.fn() } },
         PaymentsService,
         { provide: PrismaService, useValue: prisma },
         { provide: RedisService, useValue: { get: jest.fn().mockResolvedValue(null), set: jest.fn().mockResolvedValue(undefined), del: jest.fn().mockResolvedValue(undefined), delByPattern: jest.fn().mockResolvedValue(undefined), setNX: jest.fn().mockResolvedValue(true), releaseLock: jest.fn().mockResolvedValue(true), incr: jest.fn().mockResolvedValue(1), expire: jest.fn().mockResolvedValue(undefined), zincrby: jest.fn().mockResolvedValue('1'), zrevrange: jest.fn().mockResolvedValue([]), ping: jest.fn().mockResolvedValue(true) } },
@@ -558,6 +558,50 @@ describe('PaymentsService', () => {
     });
   });
 
+  describe('refund webhooks', () => {
+    const send = (event: string, status?: string) =>
+      service.handleWebhook('sig', {
+        id: `evt_${event}`,
+        event,
+        payload: {
+          refund: {
+            entity: { id: 'rfnd_9', payment_id: 'pay_9', amount: 50000, status, error_description: 'Bank refused' },
+          },
+        },
+      });
+
+    beforeEach(() => {
+      prisma.payment.updateMany = jest.fn();
+      prisma.refundAudit.findFirst.mockResolvedValue(null);
+      prisma.payment.findFirst.mockResolvedValue({
+        id: mockPaymentId,
+        orderId: mockOrderId,
+        userId: mockUserId,
+        amount: 500,
+        status: PaymentStatusEnum.REFUND_INITIATED,
+        order: { orderNumber: 'ORD-12345', orderStatus: 'CANCELLED' },
+      });
+    });
+
+    it('alerts the admins when Razorpay reports a failed refund', async () => {
+      await send('refund.failed');
+      const alert = (service as any).notificationsService.alertAdmins;
+      expect(alert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          key: 'refund_failed_rfnd_9',
+          message: expect.stringMatching(/₹500 .*ORD-12345.*Bank refused/),
+        }),
+      );
+    });
+
+    it('does not call a refund finished while Razorpay is still working on it', async () => {
+      await send('refund.created', 'pending');
+      expect(prisma.order.update).not.toHaveBeenCalled();
+      await send('refund.processed', 'processed');
+      expect(prisma.order.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('initiateRefundForOrder', () => {
     const paidOrder = {
       ...mockOrder,
@@ -652,6 +696,9 @@ describe('PaymentsService', () => {
       expect(res.success).toBe(false);
       expect(res.refundInitiated).toBe(false);
       expect(res.message).toContain('card network declined');
+      const alert = (service as any).notificationsService.alertAdmins;
+      expect(alert).toHaveBeenCalledTimes(1);
+      expect(alert.mock.calls[0][0].message).toContain('card network declined');
       // Cancellation must not be left looking refunded.
       expect(prisma.order.update).not.toHaveBeenCalled();
       expect(prisma.refundAudit.create).toHaveBeenCalledWith(

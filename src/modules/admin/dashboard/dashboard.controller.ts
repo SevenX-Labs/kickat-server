@@ -77,6 +77,16 @@ export class DashboardController {
   async getLowStock(@Query() query: LowStockQueryDto) {
     return this.dashboardService.getLowStockProducts(query);
   }
+
+  /**
+   * GET /api/v1/admin/dashboard/failed-refunds
+   * Refunds that failed and still need a person
+   */
+  @Get('failed-refunds')
+  async getFailedRefunds() {
+    return this.dashboardService.getFailedRefunds();
+  }
+
   /**
    * GET /api/v1/admin/dashboard/targets
    * Current monthly revenue and orders targets with actual progress

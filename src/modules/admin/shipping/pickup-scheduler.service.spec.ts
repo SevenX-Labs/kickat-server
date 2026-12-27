@@ -1,4 +1,4 @@
-import { istClock, PickupSchedulerService } from './pickup-scheduler.service';
+import { istClock, pickupAlert, PickupSchedulerService } from './pickup-scheduler.service';
 
 const ist = (text: string) => new Date(`${text}+05:30`);
 
@@ -33,9 +33,10 @@ function setup(options: { settings?: any; waiting?: number; claimed?: number; re
     requestPickup: jest.fn().mockResolvedValue({ success: true, data: { pickupId: '77' } }),
   };
   const events: any = { recordEvents: jest.fn().mockResolvedValue(1) };
+  const notifications: any = { alertAdmins: jest.fn().mockResolvedValue(undefined) };
   return {
-    prisma, shipping, events,
-    service: new PickupSchedulerService(prisma, settings, shipping, events),
+    prisma, shipping, events, notifications,
+    service: new PickupSchedulerService(prisma, settings, shipping, events, notifications),
   };
 }
 
@@ -88,11 +89,23 @@ describe('PickupSchedulerService', () => {
     ['Delhivery API error [500]', 'FAILED'],
     ['Delhivery did not schedule the pickup: {"pr_exist":true}', 'EXISTING'],
   ])('records "%s" as %s without telling the customer', async (message, status) => {
-    const { service, prisma, shipping, events } = setup();
+    const { service, prisma, shipping, events, notifications } = setup();
     shipping.requestPickup.mockRejectedValue(new Error(message));
     expect(await service.requestTodaysPickup(ist('2026-12-26T08:00:00'))).toBe(status);
     expect(prisma.pickupRequest.update.mock.calls[0][0].data).toMatchObject({ status, message });
     expect(events.recordEvents).not.toHaveBeenCalled();
+    expect(notifications.alertAdmins).toHaveBeenCalledTimes(status === 'FAILED' ? 1 : 0);
+  });
+
+  it('names the wallet balance when that is why Delhivery refused', () => {
+    const alert = pickupAlert(
+      '2026-12-26',
+      1,
+      'Delhivery API error [400] on /fm/request/new/: {"prepaid":"Client wallet balance is -31.7 which is less than 500.0"}',
+    );
+    expect(alert.key).toBe('delhivery_wallet_2026-12-26');
+    expect(alert.message).toContain('balance is ₹-31.7. It must be at least ₹500.');
+    expect(pickupAlert('2026-12-26', 1, 'timeout').key).toBe('pickup_failed_2026-12-26');
   });
 
   it.each([

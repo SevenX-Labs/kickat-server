@@ -417,4 +417,22 @@ describe('DashboardService', () => {
       expect(result.data.paymentMethodSummary).toBeDefined();
     });
   });
+
+  it('lists paid orders whose refund failed, with the latest reason', async () => {
+    prisma.order.findMany.mockResolvedValue([
+      { id: 'o1', orderNumber: 'ORD-1', refundAudits: [{ amount: 499, failureReason: 'Low balance', failedAt: null }] },
+    ]);
+    const res = await service.getFailedRefunds();
+    expect(prisma.order.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: {
+          paymentStatus: PaymentStatusEnum.COMPLETED,
+          refundAudits: { some: { status: 'FAILED' } },
+        },
+      }),
+    );
+    expect(res.data).toEqual([
+      { orderId: 'o1', orderNumber: 'ORD-1', amount: 499, reason: 'Low balance', failedAt: null },
+    ]);
+  });
 });

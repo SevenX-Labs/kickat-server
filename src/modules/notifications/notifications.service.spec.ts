@@ -55,6 +55,34 @@ describe('NotificationsService', () => {
     service = module.get<NotificationsService>(NotificationsService);
   });
 
+  describe('alertAdmins', () => {
+    const alert = { key: 'k1', subject: 'Refund failed', message: 'Reason: <b>low balance</b>' };
+    beforeEach(() => {
+      delete process.env.ADMIN_ALERT_EMAIL;
+      prismaService.admin = {
+        findMany: jest.fn().mockResolvedValue([{ email: 'a@example.com' }, { email: 'b@example.com' }]),
+      };
+    });
+
+    it('emails every active admin, without HTML from outside', async () => {
+      await service.alertAdmins(alert);
+      expect(prismaService.admin.findMany.mock.calls[0][0].where).toEqual({ isActive: true, isBlocked: false });
+      expect(emailService.sendEmail.mock.calls.map(([m]: any) => m.recipient)).toEqual(['a@example.com', 'b@example.com']);
+      expect(emailService.sendEmail.mock.calls[0][0].body).not.toMatch(/[<>]/);
+    });
+
+    it('does not repeat an alert that was already sent', async () => {
+      prismaService.notificationLog.findFirst.mockResolvedValue({ id: 'log' });
+      await service.alertAdmins(alert);
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('never breaks a refund or pickup when it cannot be sent', async () => {
+      prismaService.admin.findMany.mockRejectedValue(new Error('db down'));
+      await expect(service.alertAdmins(alert)).resolves.toBeUndefined();
+    });
+  });
+
   const flushAsync = () => new Promise((resolve) => setImmediate(resolve));
 
   it('1. Order placed -> dispatches In-App, Email, SMS, WhatsApp', async () => {

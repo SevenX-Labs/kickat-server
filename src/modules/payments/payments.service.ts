@@ -1051,6 +1051,20 @@ export class PaymentsService {
     }
   }
 
+  /** Tells the admins that a customer is still waiting for their money. */
+  private alertRefundFailed(
+    order: { id: string; orderNumber: string },
+    amount: number,
+    reason: string,
+    key = `${order.id}_${Date.now()}`,
+  ) {
+    void this.notificationsService.alertAdmins({
+      key: `refund_failed_${key}`,
+      subject: `Refund failed - ${order.orderNumber}`,
+      message: `The refund of ₹${amount} for order ${order.orderNumber} failed. Reason: ${reason}. The customer has not received the money. Please refund this payment in the Razorpay Dashboard.`,
+    });
+  }
+
   private async performRefundForOrder(params: {
     orderId: string;
     amount?: number;
@@ -1214,6 +1228,11 @@ export class PaymentsService {
       this.logger.error(
         `Cannot auto-refund order ${order.orderNumber}: captured payment has no razorpayPaymentId.`,
       );
+      this.alertRefundFailed(
+        order,
+        refundAmount,
+        'the payment has no Razorpay payment ID',
+      );
 
       return {
         success: false,
@@ -1277,6 +1296,7 @@ export class PaymentsService {
       this.logger.error(
         `Refund initiation FAILED for order ${order.orderNumber}: ${failureReason}`,
       );
+      this.alertRefundFailed(order, refundAmount, failureReason);
 
       this.notificationsService.notifyRefundStatus({
         orderId: order.id,
@@ -1632,8 +1652,11 @@ export class PaymentsService {
           }
         } else if (
           eventType === 'refund.processed' ||
-          eventType === 'refund.created' ||
-          eventType === 'refund.speed_changed'
+          // These two can arrive while Razorpay is still working on the refund,
+          // which may yet fail. Only a finished refund counts as refunded.
+          ((eventType === 'refund.created' ||
+            eventType === 'refund.speed_changed') &&
+            (refundEntity?.status ?? 'processed') === 'processed')
         ) {
           const refundId = refundEntity?.id;
           const idempotencyKey = refundId
@@ -1841,6 +1864,18 @@ export class PaymentsService {
 
             this.logger.warn(
               `Razorpay refund failed for paymentId=${payment.id}, orderId=${payment.orderId}. Reason: ${failureReason}`,
+            );
+            this.alertRefundFailed(
+              {
+                id: payment.orderId,
+                orderNumber:
+                  (payment as any).order?.orderNumber || payment.orderId,
+              },
+              refundEntity?.amount
+                ? refundEntity.amount / 100
+                : payment.amount,
+              failureReason,
+              refundId,
             );
             this.notificationsService.notifyRefundStatus({
               orderId: payment.orderId,

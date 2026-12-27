@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { OrderStatusEnum, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { SettingsService } from '../settings/settings.service';
 import { RequestPickupDto } from './dto/admin-shipping.dto';
 import { OrderTrackingEventsService } from './order-tracking-events.service';
@@ -43,6 +44,28 @@ function formatPickup(date: string, time: string): string {
 }
 
 /**
+ * One email a day for a failed pickup, and one more if the wallet is the cause.
+ * Delhivery has no documented balance API; it only names the balance when it
+ * refuses: "Client wallet balance is -31.7 which is less than 500.0".
+ */
+export function pickupAlert(date: string, parcels: number, reason: string) {
+  const wallet = /wallet balance is (-?[\d.]+\d)(?: which is less than ([\d.]+\d))?/i.exec(reason);
+  if (wallet) {
+    const needed = wallet[2] ? ` It must be at least ₹${Number(wallet[2])}.` : '';
+    return {
+      key: `delhivery_wallet_${date}`,
+      subject: 'Delhivery wallet balance is low - pickup not booked',
+      message: `Delhivery refused today's pickup (${date}) for ${parcels} parcel(s). The wallet balance is ₹${Number(wallet[1])}.${needed} Please add money in Delhivery One. The pickup is tried again automatically until today's pickup time.`,
+    };
+  }
+  return {
+    key: `pickup_failed_${date}`,
+    subject: `Courier pickup failed - ${date}`,
+    message: `Today's Delhivery pickup (${date}) for ${parcels} parcel(s) could not be booked. Reason: ${reason}. It is tried again automatically until today's pickup time. You can also book it in Delhivery One.`,
+  };
+}
+
+/**
  * Requests the daily Delhivery pickup without anyone opening a dashboard.
  *
  * Delhivery collects per warehouse, not per parcel, and accepts one open
@@ -59,6 +82,7 @@ export class PickupSchedulerService {
     private readonly settings: SettingsService,
     private readonly shippingService: ShippingService,
     private readonly trackingEvents: OrderTrackingEventsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   private async getConfig() {
@@ -142,6 +166,11 @@ export class PickupSchedulerService {
       const status = /pr_exist|already/i.test(message) ? 'EXISTING' : 'FAILED';
       await this.finish(clock.date, status, message);
       this.logger.warn(`Pickup for ${clock.date} ${status}: ${message}`);
+      if (status === 'FAILED') {
+        void this.notifications.alertAdmins(
+          pickupAlert(clock.date, orders.length, message),
+        );
+      }
       return status;
     }
   }
