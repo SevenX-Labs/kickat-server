@@ -241,6 +241,8 @@ export class CheckoutService {
       };
     }
 
+    // The cart lives in Redis; without this, checkout can be empty or show an old cart
+    await this.cartService.syncCartToDb(userId);
     const cartItems = await this.prisma.cartItem.findMany({
       where: { userId },
       include: {

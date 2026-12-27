@@ -177,6 +177,16 @@ describe('CheckoutService - Phase 3 Safety Audit & Pre-Order Guard', () => {
     service = module.get<CheckoutService>(CheckoutService);
   });
 
+  it('getCheckout() reads the cart from Redis, so it is not empty after an item was added', async () => {
+    const cartService = (service as any).cartService;
+    prisma.cartItem.findMany.mockResolvedValueOnce([]);
+    await expect(service.getCheckout(mockUserId)).rejects.toThrow('Cart is empty');
+    expect(cartService.syncCartToDb).toHaveBeenCalledWith(mockUserId);
+    expect(cartService.syncCartToDb.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.cartItem.findMany.mock.invocationCallOrder.at(-1),
+    );
+  });
+
   describe('1. validateAddress() - Live Serviceability & Free Delivery Threshold', () => {
     it('returns serviceable: false for invalid PIN formats (less than 6 digits, non-numeric, or starting with 0)', async () => {
       prisma.address.findFirst.mockResolvedValueOnce({ ...mockAddress, pincode: '012345' });
