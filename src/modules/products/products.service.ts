@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
@@ -17,6 +18,61 @@ import {
 
 const UUID_V4_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** Decides the order of products that are otherwise equal, so pages never overlap */
+const NEWEST_FIRST = [{ createdAt: 'desc' }, { id: 'asc' }] as const;
+
+const CATALOG_CACHE_SECONDS = 300;
+
+const CATALOG_VARIANT_FIELDS = {
+  id: true,
+  price: true,
+  discountPrice: true,
+  stock: true,
+  imageUrl: true,
+  images: true,
+  isDefault: true,
+} as const;
+
+/** Only what a guest may see: never select `vipPrice` here, this answer is public. */
+const CATALOG_FIELDS = {
+  id: true,
+  slug: true,
+  name: true,
+  type: true,
+  price: true,
+  discountPrice: true,
+  stock: true,
+  imageUrl: true,
+  categoryId: true,
+  brand: true,
+  petSpecies: true,
+  dietaryPreference: true,
+  rating: true,
+  reviewsCount: true,
+  isTrending: true,
+  isBestSeller: true,
+  createdAt: true,
+  variants: { select: CATALOG_VARIANT_FIELDS },
+} as const;
+
+/** The variant whose price, image and stock stand for the product on its card */
+function cardVariant<T extends { isDefault: boolean; stock: number }>(
+  variants: T[],
+): T | undefined {
+  return (
+    variants.find((v) => v.isDefault && v.stock > 0) ??
+    variants.find((v) => v.stock > 0) ??
+    variants.find((v) => v.isDefault) ??
+    variants[0]
+  );
+}
+
+function withoutEmpty<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, v]) => v !== null && v !== undefined && v !== false),
+  ) as Partial<T>;
+}
 
 @Injectable()
 export class ProductsService {
@@ -72,7 +128,7 @@ export class ProductsService {
     const [products, total] = await Promise.all([
       this.prisma.product.findMany({
         where: whereCondition,
-        orderBy: orderByCondition,
+        orderBy: [orderByCondition, ...NEWEST_FIRST],
         skip,
         take: limit,
         include: {
@@ -93,6 +149,46 @@ export class ProductsService {
       },
       products: sanitizeProductsForCustomer(products, isVip),
     };
+  }
+
+  /**
+   * GET /products/catalog
+   */
+  async getCatalog() {
+    const cached = await this.redis.get<any>(CacheKeys.catalog());
+    if (cached) return cached;
+
+    const rows = await this.prisma.product.findMany({
+      where: { deletedAt: null, status: 'ACTIVE' },
+      orderBy: [...NEWEST_FIRST],
+      select: CATALOG_FIELDS,
+    });
+    const products = rows.map(({ variants, ...product }) => {
+      const shown = product.type === 'VARIABLE' ? cardVariant(variants) : undefined;
+      return withoutEmpty({
+        ...product,
+        variantCount: variants.length || undefined,
+        variant:
+          shown &&
+          withoutEmpty({
+            id: shown.id,
+            price: shown.price,
+            discountPrice: shown.discountPrice,
+            stock: shown.stock,
+            imageUrl: shown.imageUrl || shown.images[0],
+          }),
+      });
+    });
+    const result = {
+      success: true,
+      version: createHash('sha1')
+        .update(JSON.stringify(products))
+        .digest('hex')
+        .slice(0, 12),
+      products,
+    };
+    await this.redis.set(CacheKeys.catalog(), result, CATALOG_CACHE_SECONDS);
+    return result;
   }
 
   /**

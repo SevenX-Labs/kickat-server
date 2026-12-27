@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'crypto';
 import {
   ExecutionContext,
   HttpException,
@@ -166,6 +167,18 @@ export class AppThrottlerGuard extends ThrottlerGuard {
   }
 
   /**
+   * The website's server loads pages for all visitors from one address, so it would
+   * soon use up a guest's allowance. It proves who it is with a secret.
+   */
+  private isWebsiteServer(req: Record<string, any>): boolean {
+    const secret = process.env.REVALIDATE_SECRET;
+    const sent = req?.headers?.['x-site-secret'];
+    if (!secret || typeof sent !== 'string') return false;
+    const hash = (value: string) => createHash('sha256').update(value).digest();
+    return timingSafeEqual(hash(sent), hash(secret));
+  }
+
+  /**
    * Identifies routes that should NEVER be rate-limited by customer throttling:
    * - Webhooks (Razorpay / couriers)
    * - Admin management routes
@@ -176,6 +189,10 @@ export class AppThrottlerGuard extends ThrottlerGuard {
   ): boolean {
     const path = this.extractPath(req);
     const className = context.getClass()?.name?.toLowerCase() || '';
+
+    if (READ_METHODS.has(req?.method) && this.isWebsiteServer(req)) {
+      return true;
+    }
 
     // Webhooks should never be throttled
     if (path.includes('/webhook')) {

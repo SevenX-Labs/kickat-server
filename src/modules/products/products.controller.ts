@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Header, Param, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { CurrentUser, OptionalJwtAuthGuard } from '../../common';
 import { ProductsService } from './products.service';
@@ -30,6 +30,16 @@ export class ProductsController {
     @CurrentUser() user?: { isVip?: boolean } | null,
   ) {
     return this.productsService.getProducts(query, Boolean(user?.isVip));
+  }
+
+  /**
+   * GET /products/catalog (must be above :id)
+   * Every active product as a guest sees it, with card and filter fields only
+   */
+  @Header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300')
+  @Get('catalog')
+  async getCatalog() {
+    return this.productsService.getCatalog();
   }
 
   /**

@@ -9,6 +9,9 @@ import { CacheKeys } from '../../common/redis/cache-keys';
 import { SearchQueryDto, SearchSortEnum } from './dto/search-query.dto';
 import { sanitizeProductsForCustomer } from '../../common/utils/pricing.util';
 
+/** Decides the order of products that are otherwise equal, so pages never overlap */
+const NEWEST_FIRST = [{ createdAt: 'desc' }, { id: 'asc' }] as const;
+
 @Injectable()
 export class SearchService {
   constructor(
@@ -84,7 +87,7 @@ export class SearchService {
     const [products, total] = await Promise.all([
       this.prisma.product.findMany({
         where: whereCondition,
-        orderBy: orderByCondition,
+        orderBy: [orderByCondition, ...NEWEST_FIRST],
         skip,
         take: limit,
         include: {

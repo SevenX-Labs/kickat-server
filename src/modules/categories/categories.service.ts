@@ -6,6 +6,9 @@ import {
   ProductSortEnum,
 } from './dto/category-products-query.dto';
 
+/** Decides the order of products that are otherwise equal, so pages never overlap */
+const NEWEST_FIRST = [{ createdAt: 'desc' }, { id: 'asc' }] as const;
+
 @Injectable()
 export class CategoriesService {
   /**
@@ -167,7 +170,7 @@ export class CategoriesService {
     const [products, total] = await Promise.all([
       this.prisma.product.findMany({
         where: whereCondition,
-        orderBy: orderByCondition,
+        orderBy: [orderByCondition, ...NEWEST_FIRST],
         skip,
         take: limit,
         include: {
