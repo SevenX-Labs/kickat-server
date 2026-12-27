@@ -1,11 +1,14 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { SiteRefreshService } from '../../../common/services/site-refresh.service';
 import { UploadService } from '../upload/upload.service';
 import {
   AdminBlogSortEnum,
@@ -23,6 +26,10 @@ const UUID_V4_REGEX =
 @Injectable()
 export class BlogsService {
   private readonly logger = new Logger(BlogsService.name);
+
+  @Optional()
+  @Inject(SiteRefreshService)
+  private readonly siteRefresh?: SiteRefreshService;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -266,6 +273,8 @@ export class BlogsService {
       },
     });
 
+    this.siteRefresh?.blogsChanged([post.slug]);
+
     return {
       success: true,
       message: 'Blog post created successfully',
@@ -374,6 +383,8 @@ export class BlogsService {
       }
     }
 
+    this.siteRefresh?.blogsChanged([existing.slug, updated.slug]);
+
     return {
       success: true,
       message: 'Blog post updated successfully',
@@ -409,6 +420,8 @@ export class BlogsService {
     if (existing.coverImage) {
       await this.uploadService.deleteFileByUrl(existing.coverImage);
     }
+
+    this.siteRefresh?.blogsChanged([existing.slug]);
 
     return {
       success: true,
@@ -527,6 +540,8 @@ export class BlogsService {
       },
     });
 
+    this.siteRefresh?.blogsChanged();
+
     return {
       success: true,
       message: 'Blog category created successfully',
@@ -615,6 +630,8 @@ export class BlogsService {
       }
     }
 
+    this.siteRefresh?.blogsChanged();
+
     return {
       success: true,
       message: 'Blog category updated successfully',
@@ -657,6 +674,8 @@ export class BlogsService {
     if (existing.imageUrl) {
       await this.uploadService.deleteFileByUrl(existing.imageUrl);
     }
+
+    this.siteRefresh?.blogsChanged();
 
     return {
       success: true,

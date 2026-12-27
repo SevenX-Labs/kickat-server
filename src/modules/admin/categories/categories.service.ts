@@ -1,10 +1,13 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { SiteRefreshService } from '../../../common/services/site-refresh.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { CacheKeys } from '../../../common/redis/cache-keys';
 import { UploadService } from '../upload/upload.service';
@@ -58,6 +61,10 @@ export class CategoriesService {
 
   private readonly logger = new Logger(CategoriesService.name);
 
+  @Optional()
+  @Inject(SiteRefreshService)
+  private readonly siteRefresh?: SiteRefreshService;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly uploadService: UploadService,
@@ -65,6 +72,7 @@ export class CategoriesService {
   ) {}
 
   private async invalidateCategoryCache(categoryId?: string) {
+    this.siteRefresh?.categoriesChanged();
     const keys = [
       CacheKeys.categoriesFlat(),
       CacheKeys.categoriesTree(),

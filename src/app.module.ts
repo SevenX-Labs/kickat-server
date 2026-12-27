@@ -28,6 +28,7 @@ import { AuditService } from './common/services/audit.service';
 import { OtpCacheService } from './common/services/otp-cache.service';
 import { ThrottlerModule, ThrottlerGuard, minutes, hours } from '@nestjs/throttler';
 import { RedisThrottlerStorage, AppThrottlerGuard } from './common';
+import { SiteRefreshModule } from './common/services/site-refresh.module';
 import { CategoriesModule } from './modules/categories/categories.module';
 import { AuthModule as AdminAuthModule } from './modules/admin/auth/auth.module';
 import { DashboardModule } from './modules/admin/dashboard/dashboard.module';
@@ -51,6 +52,7 @@ import { VaultModule as AdminVaultModule } from './modules/admin/vault/vault.mod
     ConfigModule.forRoot({ isGlobal: true }),
     RedisModule,
     ScheduleModule.forRoot(),
+    SiteRefreshModule,
     ThrottlerModule.forRootAsync({
       useFactory: (redis: RedisService) => ({
         throttlers: [

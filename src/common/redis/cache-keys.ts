@@ -5,6 +5,7 @@ export const CacheKeys = {
   testimonials: () => 'cache:catalog:home:testimonials',
   categoriesFlat: () => 'cache:catalog:categories:flat',
   categoriesTree: () => 'cache:catalog:categories:tree',
+  catalog: () => 'cache:catalog:products',
   categoryById: (id: string) => `cache:catalog:category:${id}`,
 
   productDetails: (idOrSlug: string) => `cache:product:${idOrSlug}:details`,

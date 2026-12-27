@@ -1,14 +1,20 @@
 import { StockAlertService } from "../../notifications/stock-alert.service";
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { CacheKeys } from '../../../common/redis/cache-keys';
+import {
+  SiteRefreshService,
+  type ChangedProduct,
+} from '../../../common/services/site-refresh.service';
 import { UploadService } from '../upload/upload.service';
 import {
   AdminProductSortEnum,
@@ -272,6 +278,10 @@ export class ProductsService {
 
   private readonly logger = new Logger(ProductsService.name);
 
+  @Optional()
+  @Inject(SiteRefreshService)
+  private readonly siteRefresh?: SiteRefreshService;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly uploadService: UploadService,
@@ -279,7 +289,15 @@ export class ProductsService {
     private readonly redis: RedisService,
   ) {}
 
-  private async invalidateProductCache(productId?: string, slug?: string) {
+  /** `before` is the product as it was, in case its slug or category has changed */
+  private async invalidateProductCache(
+    productId?: string,
+    slug?: string,
+    before?: ChangedProduct,
+  ) {
+    if (productId) {
+      this.siteRefresh?.productsChanged([before ?? { id: productId, slug }]);
+    }
     const keys: string[] = [];
     if (productId) keys.push(CacheKeys.productDetails(productId));
     if (slug) keys.push(CacheKeys.productDetails(slug));
@@ -1590,7 +1608,11 @@ export class ProductsService {
       }
     }
 
-    await this.invalidateProductCache(updatedProduct?.id, updatedProduct?.slug);
+    await this.invalidateProductCache(
+      updatedProduct?.id,
+      updatedProduct?.slug,
+      existing,
+    );
 
     return {
       success: true,
@@ -1651,7 +1673,7 @@ export class ProductsService {
       await this.uploadService.deleteFilesByUrls(imageUrls);
     }
 
-    await this.invalidateProductCache(id);
+    await this.invalidateProductCache(id, existing.slug, existing);
 
     return {
       success: true,
@@ -1713,6 +1735,8 @@ export class ProductsService {
         status: dto.status,
       },
     });
+
+    for (const id of dto.productIds) await this.invalidateProductCache(id);
 
     return {
       success: true,
@@ -1783,7 +1807,7 @@ export class ProductsService {
     }
 
     for (const prod of productsToDelete) {
-      await this.invalidateProductCache(prod.id, prod.slug);
+      await this.invalidateProductCache(prod.id, prod.slug, prod);
     }
 
     return {
