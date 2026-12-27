@@ -51,6 +51,8 @@ export class SearchService {
     const searchKeyword = dto.q.trim();
 
     const whereCondition: any = {
+      deletedAt: null,
+      status: 'ACTIVE',
       OR: [
         { name: { contains: searchKeyword, mode: 'insensitive' } },
         { descriptionTitle: { contains: searchKeyword, mode: 'insensitive' } },
@@ -122,6 +124,8 @@ export class SearchService {
 
     const products = await this.prisma.product.findMany({
       where: {
+        deletedAt: null,
+        status: 'ACTIVE',
         OR: [
           { name: { contains: keyword, mode: 'insensitive' } },
           { brand: { contains: keyword, mode: 'insensitive' } },
