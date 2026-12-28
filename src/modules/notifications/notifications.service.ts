@@ -513,9 +513,10 @@ export class NotificationsService {
     }
     const safeEmail = clean.replace(/[<>]/g, '');
     await this.emailService.sendEmail({
-      to: 'support@kickat.in',
+      recipient: 'support@kickat.in',
       subject: `New Newsletter Subscriber: ${safeEmail}`,
-      html: `<p>A new visitor subscribed to the KickAt newsletter:</p><p><strong>${safeEmail}</strong></p>`,
+      body: `<p>A new visitor subscribed to the KickAt newsletter:</p><p><strong>${safeEmail}</strong></p>`,
+      templateCode: 'NEWSLETTER_SUBSCRIBE',
     });
     return { success: true, message: 'Subscribed successfully!' };
   }

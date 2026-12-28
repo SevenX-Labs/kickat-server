@@ -8,14 +8,14 @@ import {
   Query,
 } from '@nestjs/common';
 import { NotificationsService } from './notifications.service';
-import { Auth, CurrentUser, Public } from '../../common';
+import { Auth, CurrentUser } from '../../common';
 import { GetNotificationsQueryDto } from './dto/get-notifications-query.dto';
 
-@Auth()
 @Controller('notifications')
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
+  @Auth()
   @Get()
   async getUserNotifications(
     @CurrentUser('id') userId: string,
@@ -33,6 +33,7 @@ export class NotificationsController {
     };
   }
 
+  @Auth()
   @Patch('read-all')
   async markAllAsRead(@CurrentUser('id') userId: string) {
     await this.notificationsService.markAllAsRead(userId);
@@ -42,6 +43,7 @@ export class NotificationsController {
     };
   }
 
+  @Auth()
   @Patch(':id/read')
   async markAsRead(
     @CurrentUser('id') userId: string,
@@ -54,7 +56,6 @@ export class NotificationsController {
     };
   }
 
-  @Public()
   @Post('subscribe')
   async subscribeNewsletter(@Body('email') email: string) {
     return this.notificationsService.notifyNewsletterSubscribe(email);
