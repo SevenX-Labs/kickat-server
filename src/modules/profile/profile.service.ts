@@ -18,30 +18,28 @@ export class ProfileService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
+   * Onboarding asks only for contact details and an address. Gender, date of
+   * birth and pets are optional extras on the account page.
+   */
+  private isOnboarded(user: { name: string | null; addresses: unknown[] }): boolean {
+    return Boolean(user.name) && user.addresses.length > 0;
+  }
+
+  /**
    * Helper function to automatically compute and set profileCompleted
-   * Required conditions for profileCompleted = true:
-   * 1. Basic user details are set (name, gender, dob)
-   * 2. At least one delivery address exists
-   * 3. At least one pet profile exists
    */
   async checkAndUpdateProfileCompletion(userId: string): Promise<boolean> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: {
         addresses: true,
-        pets: true,
       },
     });
 
     if (!user) return false;
 
-    const hasBasicDetails = Boolean(user.name && user.gender && user.dob);
-    const hasAddress = user.addresses.length > 0;
-    const hasPet = user.pets.length > 0;
+    const isComplete = this.isOnboarded(user);
 
-    const isComplete = hasBasicDetails && hasAddress && hasPet;
-
-    
     // If user has a googleId but isEmailVerified is false, automatically fix it to true
     if (user.googleId && !user.isEmailVerified) {
       await this.prisma.user.update({
@@ -78,10 +76,7 @@ export class ProfileService {
     }
 
     // Automatically re-evaluate profile completion status without duplicate DB query
-    const hasBasicDetails = Boolean(user.name && user.gender && user.dob);
-    const hasAddress = user.addresses.length > 0;
-    const hasPet = user.pets.length > 0;
-    const isComplete = hasBasicDetails && hasAddress && hasPet;
+    const isComplete = this.isOnboarded(user);
 
     if (user.isProfileComplete !== isComplete) {
       await this.prisma.user.update({
@@ -123,7 +118,7 @@ export class ProfileService {
   }
 
   /**
-   * POST /profile/basic (Step 1 — Create/Update User Basic Profile)
+   * POST /profile/basic (Create/Update User Basic Profile)
    */
   async updateBasicProfile(userId: string, dto: UpdateUserProfileDto) {
     const existingUser = await this.prisma.user.findUnique({
@@ -219,7 +214,7 @@ export class ProfileService {
   }
 
   /**
-   * POST /profile/addresses (Step 2 — Add Delivery Address)
+   * POST /profile/addresses (Add Delivery Address)
    */
   async addAddress(userId: string, dto: CreateAddressDto) {
     if (dto.isDefault) {
@@ -325,7 +320,7 @@ export class ProfileService {
   }
 
   /**
-   * POST /profile/pets (Step 3 — Add Pet Profile)
+   * POST /profile/pets (Add Pet Profile)
    */
   async addPet(userId: string, dto: CreatePetDto) {
     const dobValue = dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined;

@@ -67,4 +67,31 @@ describe('ProfileService', () => {
       }),
     );
   });
+
+  it.each([
+    ['name and address, without gender, dob or a pet', 'Asha', [{ id: 'addr-1' }], true],
+    ['no address', 'Asha', [], false],
+    ['no name', null, [{ id: 'addr-1' }], false],
+  ])('profile completion: %s', async (_case, name, addresses, expected) => {
+    mockPrismaService.user.update.mockReset().mockResolvedValue({});
+    mockPrismaService.user.findUnique.mockResolvedValue({
+      id: 'user-1',
+      name,
+      gender: null,
+      dob: null,
+      isProfileComplete: !expected,
+      addresses,
+      pets: [],
+    });
+
+    const { user } = await service.getProfile('user-1');
+
+    expect(user.isProfileComplete).toBe(expected);
+    expect(user.isNewUser).toBe(!expected);
+    expect(mockPrismaService.user.update).toHaveBeenCalledWith({
+      where: { id: 'user-1' },
+      data: { isProfileComplete: expected },
+    });
+    await expect(service.checkAndUpdateProfileCompletion('user-1')).resolves.toBe(expected);
+  });
 });
