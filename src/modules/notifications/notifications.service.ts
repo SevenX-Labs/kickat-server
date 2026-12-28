@@ -505,4 +505,18 @@ export class NotificationsService {
   async markAllAsRead(userId: string) {
     return this.inAppService.markAllAsRead(userId);
   }
+
+  async notifyNewsletterSubscribe(email?: string) {
+    const clean = String(email ?? '').trim().toLowerCase();
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      return { success: false, message: 'Please enter a valid email address.' };
+    }
+    const safeEmail = clean.replace(/[<>]/g, '');
+    await this.emailService.sendEmail({
+      to: 'support@kickat.in',
+      subject: `New Newsletter Subscriber: ${safeEmail}`,
+      html: `<p>A new visitor subscribed to the KickAt newsletter:</p><p><strong>${safeEmail}</strong></p>`,
+    });
+    return { success: true, message: 'Subscribed successfully!' };
+  }
 }

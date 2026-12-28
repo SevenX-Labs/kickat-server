@@ -1,12 +1,14 @@
 import {
+  Body,
   Controller,
   Get,
   Param,
   Patch,
+  Post,
   Query,
 } from '@nestjs/common';
 import { NotificationsService } from './notifications.service';
-import { Auth, CurrentUser } from '../../common';
+import { Auth, CurrentUser, Public } from '../../common';
 import { GetNotificationsQueryDto } from './dto/get-notifications-query.dto';
 
 @Auth()
@@ -50,5 +52,11 @@ export class NotificationsController {
       success: true,
       message: 'Notification marked as read',
     };
+  }
+
+  @Public()
+  @Post('subscribe')
+  async subscribeNewsletter(@Body('email') email: string) {
+    return this.notificationsService.notifyNewsletterSubscribe(email);
   }
 }
