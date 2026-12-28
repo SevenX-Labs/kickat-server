@@ -2,6 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { maskEmail } from '../../common/utils/private-data.util';
+import {
+  EmailContent,
+  renderEmailHtml,
+  renderEmailText,
+} from '../../common/utils/email-layout.util';
 
 @Injectable()
 export class EmailService {
@@ -15,7 +20,9 @@ export class EmailService {
   async sendEmail(params: {
     recipient: string;
     subject: string;
+    /** Plain text, shown when there is no `content` */
     body: string;
+    content?: EmailContent;
     templateCode?: string;
     providerMessageId?: string;
   }) {
@@ -32,19 +39,10 @@ export class EmailService {
       this.configService.get<string>('RESEND_FROM') ||
       'Kickat <support@kickat.in>';
 
-    const htmlContent = `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff;">
-        <div style="text-align: center; padding-bottom: 20px; border-bottom: 1px solid #f3f4f6; margin-bottom: 24px;">
-          <a href="https://kickat.in" target="_blank" style="text-decoration: none;">
-            <img src="https://kickat.in/logo-clean.png" alt="KickAt" width="140" style="max-width: 140px; height: auto; display: inline-block; vertical-align: middle;" />
-          </a>
-        </div>
-        <h2 style="color: #111827; margin-top: 0; font-size: 20px; font-weight: 700;">${params.subject}</h2>
-        <p style="color: #374151; font-size: 15px; line-height: 1.6; margin: 16px 0;">${params.body}</p>
-        <hr style="border: 0; border-top: 1px solid #f3f4f6; margin: 24px 0 16px 0;" />
-        <p style="color: #9ca3af; font-size: 12px; text-align: center; margin: 0;">© KickAt. Premium Pet Accessories. All rights reserved.</p>
-      </div>
-    `;
+    const content = params.content ?? {
+      heading: params.subject,
+      paragraphs: [params.body],
+    };
 
     if (!resendApiKey) {
       this.logger.error('[RESEND ERROR] RESEND_API_KEY is not configured in environment variables.');
@@ -62,8 +60,8 @@ export class EmailService {
             from: fromAddress,
             to: [params.recipient],
             subject: params.subject,
-            text: params.body,
-            html: htmlContent,
+            text: renderEmailText(content),
+            html: renderEmailHtml(content),
           }),
         });
 

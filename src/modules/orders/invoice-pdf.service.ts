@@ -1,5 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
+import * as fs from "fs";
+import * as path from "path";
 import PDFDocument from "pdfkit";
 
 export interface InvoicePdfData {
@@ -165,6 +167,7 @@ export class InvoicePdfService {
       try {
         const doc = new PDFDocument({
           size: "A4",
+          layout: "portrait",
           margin: 36,
           bufferPages: true,
         });
@@ -197,12 +200,21 @@ export class InvoicePdfService {
         let y = 44;
 
         // 2. REFINED TWO-COLUMN HEADER
-        // LEFT: Brand Wordmark & Tax Invoice Badge
-        doc.fillColor(textDark).fontSize(22).font("Helvetica-Bold").text("KickAt", leftMargin, y);
-        
-        doc.font("Helvetica-Bold").fontSize(22);
-        const brandNameW = doc.widthOfString("KickAt");
-        const pillX = leftMargin + brandNameW + 10;
+        // LEFT: KickAt Logo & Tax Invoice Badge
+        const logoCandidates = [
+          path.resolve(process.cwd(), "assets/kickat-logo.png"),
+          path.resolve(__dirname, "../../../assets/kickat-logo.png"),
+        ];
+        const logoPath = logoCandidates.find((p) => fs.existsSync(p));
+        let pillX = leftMargin;
+        if (logoPath) {
+          doc.image(logoPath, leftMargin, y - 4, { height: 28 });
+          pillX = leftMargin + 96;
+        } else {
+          doc.fillColor(textDark).fontSize(22).font("Helvetica-Bold").text("KickAt", leftMargin, y);
+          doc.font("Helvetica-Bold").fontSize(22);
+          pillX = leftMargin + doc.widthOfString("KickAt") + 10;
+        }
         const pillY = y + 2;
         doc.roundedRect(pillX, pillY, 74, 16, 4).fillAndStroke(brandLight, brandBorder);
         doc.fillColor(brandPrimary).fontSize(7.5).font("Helvetica-Bold").text("TAX INVOICE", pillX, pillY + 4.5, { width: 74, align: "center" });

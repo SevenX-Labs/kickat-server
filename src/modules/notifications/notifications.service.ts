@@ -4,6 +4,12 @@ import { SmsService } from './sms.service';
 import { WhatsappService } from './whatsapp.service';
 import { InAppService } from './in-app.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  buildNewsletterWelcomeEmail,
+  buildOrderEmail,
+  ORDER_EMAIL_SELECT,
+  OrderEmailDetails,
+} from './order-email.content';
 
 export type EcommerceEventType =
   | 'ORDER_PLACED'
@@ -186,6 +192,39 @@ export class NotificationsService {
     }
   }
 
+  /** Loads what the email shows. A failed lookup only makes the email shorter. */
+  private async buildEmailContent(params: EventNotificationParams) {
+    let order: OrderEmailDetails | null = null;
+    try {
+      order = await this.prisma.order.findUnique({
+        where: { id: params.orderId },
+        select: ORDER_EMAIL_SELECT,
+      });
+    } catch (err: any) {
+      this.logger.warn(
+        `Order details not loaded for the ${params.eventType} email: ${err?.message || err}`,
+      );
+    }
+    const returnWindowDays =
+      params.eventType === 'ORDER_STATUS_DELIVERED'
+        ? await this.getReturnWindowDays()
+        : 0;
+    return buildOrderEmail(params, order, returnWindowDays);
+  }
+
+  /** The return window set by the admin, 7 days by default */
+  private async getReturnWindowDays(): Promise<number> {
+    try {
+      const setting = await this.prisma.systemSetting.findUnique({
+        where: { key: 'delivery' },
+      });
+      const days = Number((setting?.value as any)?.returnWindowDays ?? 7);
+      return Number.isFinite(days) && days >= 0 ? Math.floor(days) : 7;
+    } catch {
+      return 7;
+    }
+  }
+
   private async isChannelAlreadyDispatched(idempotencyProviderMessageId: string): Promise<boolean> {
     try {
       const existing = await this.prisma.notificationLog.findFirst({
@@ -269,6 +308,7 @@ export class NotificationsService {
                 recipient: recipientEmail,
                 subject: content.title,
                 body: content.message,
+                content: await this.buildEmailContent(hydratedParams),
                 templateCode: params.eventType,
                 providerMessageId: emailId,
               });
@@ -515,9 +555,22 @@ export class NotificationsService {
     await this.emailService.sendEmail({
       recipient: 'support@kickat.in',
       subject: `New Newsletter Subscriber: ${safeEmail}`,
-      body: `<p>A new visitor subscribed to the KickAt newsletter:</p><p><strong>${safeEmail}</strong></p>`,
+      body: `A new visitor subscribed to the KickAt newsletter: ${safeEmail}`,
       templateCode: 'NEWSLETTER_SUBSCRIBE',
     });
+
+    // Anyone can type any address into the form, so each one is welcomed only once
+    const welcomeId = `newsletter_welcome_${clean}`;
+    if (!(await this.isChannelAlreadyDispatched(welcomeId))) {
+      await this.emailService.sendEmail({
+        recipient: clean,
+        subject: 'Welcome to KickAt!',
+        body: 'Thank you for subscribing to the KickAt newsletter.',
+        content: buildNewsletterWelcomeEmail(),
+        templateCode: 'NEWSLETTER_WELCOME',
+        providerMessageId: welcomeId,
+      });
+    }
     return { success: true, message: 'Subscribed successfully!' };
   }
 }
