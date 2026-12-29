@@ -229,6 +229,12 @@ export class OrdersService {
       returnBlockedReason = 'Returns are currently disabled.';
     } else if (returnEligibleUntil && Date.now() > returnEligibleUntil.getTime()) {
       returnBlockedReason = `Return window of ${returnWindowDays} day${returnWindowDays === 1 ? '' : 's'} has expired.`;
+    } else if (
+      Array.isArray(order.items) &&
+      order.items.length > 0 &&
+      order.items.every((item: any) => item?.product?.isReturnable === false)
+    ) {
+      returnBlockedReason = 'Items in this order are non-returnable.';
     } else {
       returnable = true;
     }
@@ -1293,11 +1299,34 @@ export class OrdersService {
     }
 
     // Verify order item eligibility
-    const validOrderItemIds = new Set(order.items.map((i) => i.id));
+    const itemById = new Map<string, any>(order.items.map((i: any) => [i.id, i]));
+    const productIds = Array.from(
+      new Set(
+        order.items
+          .map((i: any) => i.productId)
+          .filter((pid: any): pid is string => typeof pid === 'string'),
+      ),
+    );
+    const products = productIds.length
+      ? await this.prisma.product.findMany({
+          where: { id: { in: productIds } },
+          select: { id: true, isReturnable: true, name: true },
+        })
+      : [];
+    const productReturnableMap = new Map(
+      products.map((p) => [p.id, p.isReturnable !== false]),
+    );
+
     for (const item of dto.items) {
-      if (!validOrderItemIds.has(item.orderItemId)) {
+      const orderItem = itemById.get(item.orderItemId);
+      if (!orderItem) {
         throw new BadRequestException(
           `Item ${item.orderItemId} does not belong to this order`,
+        );
+      }
+      if (orderItem.productId && productReturnableMap.get(orderItem.productId) === false) {
+        throw new BadRequestException(
+          `${orderItem.productName || 'This item'} is non-returnable`,
         );
       }
     }

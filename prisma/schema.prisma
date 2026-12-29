@@ -273,6 +273,7 @@ model Product {
   categoryId        String
   isTrending        Boolean            @default(false)
   isBestSeller      Boolean            @default(false)
+  isReturnable      Boolean            @default(true)
   imageUrl          String
   images            String[]           @default([])
   status            ProductStatusEnum  @default(ACTIVE)

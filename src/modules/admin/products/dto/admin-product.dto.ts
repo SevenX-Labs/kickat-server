@@ -610,6 +610,10 @@ export class CreateProductDto {
   isBestSeller?: boolean = false;
 
   @IsOptional()
+  @IsBoolean()
+  isReturnable?: boolean = true;
+
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => CreateVariantDto)
@@ -806,6 +810,10 @@ export class UpdateProductDto {
   @IsOptional()
   @IsBoolean()
   isBestSeller?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isReturnable?: boolean;
 
   @IsOptional()
   @IsArray()

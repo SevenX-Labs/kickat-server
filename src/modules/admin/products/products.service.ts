@@ -910,6 +910,7 @@ export class ProductsService {
           faqs: (dto.faqs as any) || null,
           isTrending: dto.isTrending ?? false,
           isBestSeller: dto.isBestSeller ?? false,
+          isReturnable: dto.isReturnable ?? true,
           ...(preparedVariants && preparedVariants.length > 0
             ? {
                 variants: {
@@ -1390,6 +1391,9 @@ export class ProductsService {
           ...(dto.isTrending !== undefined && { isTrending: dto.isTrending }),
           ...(dto.isBestSeller !== undefined && {
             isBestSeller: dto.isBestSeller,
+          }),
+          ...(dto.isReturnable !== undefined && {
+            isReturnable: dto.isReturnable,
           }),
         },
       });
