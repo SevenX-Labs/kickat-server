@@ -230,9 +230,9 @@ export class OrdersService {
     } else if (returnEligibleUntil && Date.now() > returnEligibleUntil.getTime()) {
       returnBlockedReason = `Return window of ${returnWindowDays} day${returnWindowDays === 1 ? '' : 's'} has expired.`;
     } else if (
-      Array.isArray(order.items) &&
-      order.items.length > 0 &&
-      order.items.every((item: any) => item?.product?.isReturnable === false)
+      Array.isArray((order as any).items) &&
+      (order as any).items.length > 0 &&
+      (order as any).items.every((item: any) => item?.product?.isReturnable === false)
     ) {
       returnBlockedReason = 'Items in this order are non-returnable.';
     } else {
