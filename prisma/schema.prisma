@@ -145,6 +145,7 @@ model User {
   kickCoinLots      KickCoinLot[]
   kickCoinReservations KickCoinReservation[]
   kickCoinLedger    KickCoinLedger[]
+  couponRedemptions CouponRedemption[]
 
   @@map("users")
 }
@@ -570,10 +571,18 @@ model Order {
   coinsUsed            Int               @default(0)
   coinDiscountPaise    Int               @default(0)
   coinOrderAmountPaise Int?
+  couponId               String?
+  couponCode             String?
+  couponType             String?
+  couponValue            Decimal?          @db.Decimal(12, 2)
+  couponMaxDiscountPaise Int?
+  couponDiscountPaise    Int               @default(0)
+  couponOrderAmountPaise Int?
   createdAt            DateTime          @default(now())
   updatedAt            DateTime          @updatedAt
   user                 User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   address              Address           @relation(fields: [addressId], references: [id], onDelete: Restrict)
+  coupon               Coupon?           @relation(fields: [couponId], references: [id], onDelete: SetNull)
   items                OrderItem[]
   payments             Payment[]
   returns              OrderReturn[]
@@ -583,6 +592,7 @@ model Order {
   kickCoinLots         KickCoinLot[]
   kickCoinReservations KickCoinReservation[]
   kickCoinLedger       KickCoinLedger[]
+  couponRedemption     CouponRedemption?
 
   @@index([userId])
   @@index([orderStatus])
@@ -590,6 +600,7 @@ model Order {
   @@index([addressId])
   @@index([cancellationState])
   @@index([courierCancelStatus, courierCancelNextRetryAt])
+  @@index([couponId])
   @@map("orders")
 }
 
@@ -624,6 +635,7 @@ model OrderItem {
   quantity    Int
   price       Float
   totalPrice  Float
+  couponDiscountPaise Int      @default(0)
   productName String
   variantName String?
   createdAt   DateTime          @default(now())
@@ -1169,4 +1181,58 @@ model KickCoinLedger {
   @@index([userId, createdAt(sort: Desc)], map: "kc_ledger_user_created_idx")
   @@index([type, createdAt(sort: Desc)], map: "kc_ledger_type_created_idx")
   @@map("kick_coin_ledger")
+}
+
+model Coupon {
+  id               String             @id @default(uuid())
+  code             String             @unique
+  title            String
+  type             String
+  value            Decimal            @db.Decimal(12, 2)
+  maxDiscountPaise Int?
+  minOrderPaise    Int                @default(0)
+  audience         String             @default("EVERYONE")
+  autoApply        Boolean            @default(false)
+  perCustomerLimit Int?
+  totalUsageLimit  Int?
+  usedCount        Int                @default(0)
+  startsAt         DateTime?          @db.Timestamptz(3)
+  endsAt           DateTime?          @db.Timestamptz(3)
+  showInList       Boolean            @default(true)
+  isActive         Boolean            @default(false)
+  isArchived       Boolean            @default(false)
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  orders           Order[]
+  redemptions      CouponRedemption[]
+
+  @@index([isArchived, isActive, showInList, autoApply], map: "coupons_active_list_idx")
+  @@index([startsAt, endsAt], map: "coupons_window_idx")
+  @@map("coupons")
+}
+
+model CouponRedemption {
+  id               String    @id @default(uuid())
+  couponId         String
+  orderId          String    @unique
+  userId           String
+  phoneNormalized  String?
+  couponCode       String
+  discountPaise    Int
+  orderAmountPaise Int
+  status           String    @default("RESERVED")
+  reservedAt       DateTime  @default(now())
+  committedAt      DateTime?
+  releasedAt       DateTime?
+  releaseReason    String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  coupon           Coupon    @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  order            Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([couponId, userId, status], map: "coupon_redemptions_coupon_user_idx")
+  @@index([couponId, phoneNormalized, status], map: "coupon_redemptions_coupon_phone_idx")
+  @@index([status, reservedAt], map: "coupon_redemptions_status_idx")
+  @@map("coupon_redemptions")
 }

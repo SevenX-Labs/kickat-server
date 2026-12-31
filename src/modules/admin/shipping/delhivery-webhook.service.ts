@@ -189,6 +189,13 @@ export class DelhiveryWebhookService extends EkartWebhookService {
         });
         await restoreOrderStockOnce(tx, order.id, items, { restock: true });
       }
+      if (this.couponsService) {
+        await this.couponsService.releaseRedemptionForOrder(
+          tx,
+          order.id,
+          order.cancelReason || 'Shipment cancelled by seller',
+        );
+      }
       if (this.kickCoinsService) {
         await this.kickCoinsService.handleOrderCancelledOrRto(tx, {
           orderId: order.id,

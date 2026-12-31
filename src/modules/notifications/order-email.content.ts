@@ -8,6 +8,9 @@ export const ORDER_EMAIL_SELECT = {
   paymentMethod: true,
   paymentStatus: true,
   subtotal: true,
+  couponCode: true,
+  couponDiscountPaise: true,
+  coinDiscountPaise: true,
   deliveryFee: true,
   codFee: true,
   gstAmount: true,
@@ -132,9 +135,24 @@ export function buildOrderEmail(
       .join(' · '),
     amount: money(item.totalPrice),
   }));
+  const couponDiscount = ((order as any)?.couponDiscountPaise ?? 0) / 100;
+  const coinDiscount = ((order as any)?.coinDiscountPaise ?? 0) / 100;
   const totals = order
     ? [
         { label: 'Subtotal', value: money(order.subtotal) },
+        ...(couponDiscount > 0
+          ? [
+              {
+                label: (order as any).couponCode
+                  ? `Coupon (${(order as any).couponCode})`
+                  : 'Coupon discount',
+                value: `-${money(couponDiscount)}`,
+              },
+            ]
+          : []),
+        ...(coinDiscount > 0
+          ? [{ label: 'KickCoins discount', value: `-${money(coinDiscount)}` }]
+          : []),
         {
           label: 'Delivery',
           value: order.deliveryFee > 0 ? money(order.deliveryFee) : 'Free',

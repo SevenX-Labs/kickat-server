@@ -3,6 +3,7 @@ import { InvoicePdfService } from './invoice-pdf.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SettingsService } from '../admin/settings/settings.service';
 import { KickCoinsService } from '../kickcoins/kickcoins.service';
+import { CouponsService } from '../coupons/coupons.service';
 import {
   BadRequestException,
   ConflictException,
@@ -96,6 +97,7 @@ export class OrdersService {
     @Optional() private readonly trackingSync?: ShipmentTrackingSyncService,
     @Optional() private readonly trackingEventsService?: OrderTrackingEventsService,
     @Optional() private readonly kickCoinsService?: KickCoinsService,
+    @Optional() private readonly couponsService?: CouponsService,
   ) {}
 
   /**
@@ -539,6 +541,8 @@ export class OrdersService {
       );
       return {
         ...decorated,
+        couponCode: (ord as any).couponCode ?? null,
+        couponDiscount: ((ord as any).couponDiscountPaise ?? 0) / 100,
         coinsUsed: (ord as any).coinsUsed ?? 0,
         coinDiscount: ((ord as any).coinDiscountPaise ?? 0) / 100,
         scratchCard: cardByOrderId.get(ord.id) ?? null,
@@ -589,6 +593,8 @@ export class OrdersService {
       success: true,
       order: {
         ...decorated,
+        couponCode: (order as any).couponCode ?? null,
+        couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
         coinsUsed: (order as any).coinsUsed ?? 0,
         coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
         scratchCard: orderCard,
@@ -1024,6 +1030,8 @@ export class OrdersService {
       orderNumber: order.orderNumber,
       createdAt: order.createdAt,
       subtotal: order.subtotal,
+      couponCode: (order as any).couponCode ?? null,
+      couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
       coinsUsed: (order as any).coinsUsed ?? 0,
       coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
       gstPercentage: order.gstPercentage,
@@ -1069,6 +1077,8 @@ export class OrdersService {
         items: order.items,
         summary: {
           subtotal: order.subtotal,
+          couponCode: (order as any).couponCode ?? null,
+          couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
           coinsUsed: (order as any).coinsUsed ?? 0,
           coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
           gstEnabled: (order.gstPercentage ?? 0) > 0,
@@ -1118,6 +1128,7 @@ export class OrdersService {
         stockAlertService: this.stockAlertService,
         trackingEventsService: this.trackingEventsService,
         kickCoinsService: this.kickCoinsService,
+        couponsService: this.couponsService,
       },
       {
         order,

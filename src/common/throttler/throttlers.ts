@@ -26,6 +26,8 @@ export const THROTTLERS = [
   { name: 'payment-create', ttl: minutes(1), limit: 20 },
   { name: 'payment-verify', ttl: minutes(1), limit: 30 },
   { name: 'reviews-helpful', ttl: minutes(1), limit: 20 },
+  { name: 'coupon-apply', ttl: minutes(1), limit: 15 },
+  { name: 'coupon-list', ttl: minutes(1), limit: 60 },
 ];
 
 /**

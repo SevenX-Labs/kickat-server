@@ -25,10 +25,12 @@ export function calculateFeesHelper(
   applyOptionalExtraFee: boolean = false,
   paymentMethod?: string,
   paymentSettings?: any,
+  couponDiscount: number = 0,
 ) {
   if (subtotal <= 0) {
     return {
       subtotal: 0,
+      couponDiscount: 0,
       deliveryFee: 0,
       freeDeliveryThreshold: Number(delivery?.freeDeliveryThreshold ?? 0),
       gstPercentage: 0,
@@ -42,9 +44,14 @@ export function calculateFeesHelper(
     };
   }
 
+  const cleanCouponDiscount = Math.max(0, Math.min(roundCurrency(subtotal), roundCurrency(couponDiscount || 0)));
+  const discountedSubtotal = roundCurrency(Math.max(0, subtotal - cleanCouponDiscount));
+
   let deliveryFee = 0;
   const threshold = Number(delivery?.freeDeliveryThreshold ?? 0);
   if (delivery?.deliveryFeeEnabled) {
+    // Free-delivery threshold uses pre-coupon product subtotal so a discount
+    // does not unexpectedly add shipping fees and cancel out customer savings.
     if (threshold > 0 && subtotal >= threshold) {
       deliveryFee = 0;
     } else {
@@ -60,7 +67,9 @@ export function calculateFeesHelper(
   }
 
   const gstPercentage = tax?.gstEnabled ? Number(tax?.gstPercentage ?? 0) : 0;
-  const taxableBase = tax?.gstAppliesToDelivery ? (subtotal + deliveryFee) : subtotal;
+  const taxableBase = tax?.gstAppliesToDelivery
+    ? (discountedSubtotal + deliveryFee)
+    : discountedSubtotal;
   const gstAmount = gstPercentage > 0
     ? roundCurrency((taxableBase * gstPercentage) / 100)
     : 0;
@@ -81,10 +90,12 @@ export function calculateFeesHelper(
     }
   }
 
-  const grandTotal = roundCurrency(subtotal + deliveryFee + gstAmount + extraFeeAmount + codFee);
+  const rawGrandTotal = roundCurrency(discountedSubtotal + deliveryFee + gstAmount + extraFeeAmount + codFee);
+  const grandTotal = cleanCouponDiscount > 0 ? Math.max(1, rawGrandTotal) : rawGrandTotal;
 
   return {
     subtotal: roundCurrency(subtotal),
+    couponDiscount: cleanCouponDiscount,
     deliveryFee: roundCurrency(deliveryFee),
     freeDeliveryThreshold: threshold,
     gstPercentage,

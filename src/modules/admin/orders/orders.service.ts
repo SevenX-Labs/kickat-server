@@ -19,6 +19,7 @@ import {
 } from '../../orders/order-cancellation.util';
 import { executeOrderCancellation } from '../../orders/order-cancellation-flow.util';
 import { KickCoinsService } from '../../kickcoins/kickcoins.service';
+import { CouponsService } from '../../coupons/coupons.service';
 import { coinsToPaise, rupeesToPaise } from '../../kickcoins/kickcoins-rules.util';
 import {
   AdminCancelOrderDto,
@@ -47,6 +48,7 @@ export class OrdersService {
     @Optional() private readonly paymentsService?: PaymentsService,
     @Optional() private readonly trackingEventsService?: OrderTrackingEventsService,
     @Optional() private readonly kickCoinsService?: KickCoinsService,
+    @Optional() private readonly couponsService?: CouponsService,
   ) {}
 
   /**
@@ -365,6 +367,9 @@ export class OrdersService {
         paymentStatus: order.paymentStatus,
         paymentMethod: order.paymentMethod,
         subtotal: order.subtotal,
+        couponCode: (order as any).couponCode ?? null,
+        couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
+        discount: ((order as any).couponDiscountPaise ?? 0) / 100,
         deliveryFee: order.deliveryFee,
         grandTotal: order.grandTotal,
         itemsCount,
@@ -526,6 +531,11 @@ export class OrdersService {
       data: {
         ...order,
         items: enrichedItems,
+        couponCode: (order as any).couponCode ?? null,
+        couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
+        discount: ((order as any).couponDiscountPaise ?? 0) / 100,
+        coinsUsed: (order as any).coinsUsed ?? 0,
+        coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
         itemsCount,
         packageDetails,
         hasFailedRefund,
@@ -650,6 +660,7 @@ export class OrdersService {
         notificationsService: this.notificationsService,
         trackingEventsService: this.trackingEventsService,
         kickCoinsService: this.kickCoinsService,
+        couponsService: this.couponsService,
       },
       {
         order,
@@ -743,6 +754,7 @@ export class OrdersService {
         notificationsService: this.notificationsService,
         trackingEventsService: this.trackingEventsService,
         kickCoinsService: this.kickCoinsService,
+        couponsService: this.couponsService,
       },
       {
         order,
@@ -860,9 +872,10 @@ export class OrdersService {
     if (dto.qcStatus === "PASSED") {
       const isCod = (order.paymentMethod as string) === "COD";
 
-      // Compute exact returned items value & whether this is a full or partial return.
+      // Compute exact returned items value (gross & net of stored per-item coupon discount).
       const orderItemsById = new Map<string, any>((order.items || []).map((oi: any) => [oi.id, oi]));
       let returnedItemsAmountPaise = 0;
+      let returnedCouponDiscountPaise = 0;
       let returnedUnits = 0;
       const totalOrderUnits = (order.items || []).reduce((acc: number, oi: any) => acc + Number(oi.quantity || 0), 0);
 
@@ -874,35 +887,72 @@ export class OrdersService {
         returnedUnits += retQty;
         const unitPaise = Math.round(Number(oi.price || 0) * 100);
         returnedItemsAmountPaise += unitPaise * retQty;
+        const itemCouponPaise = Number(oi.couponDiscountPaise || 0);
+        if (itemCouponPaise > 0 && maxQty > 0) {
+          returnedCouponDiscountPaise +=
+            retQty >= maxQty
+              ? itemCouponPaise
+              : Math.round((itemCouponPaise * retQty) / maxQty);
+        }
       }
 
+      const rawSubtotalPaise = rupeesToPaise(order.subtotal || 0);
+      const orderCouponDiscountPaise = Number((order as any).couponDiscountPaise || 0);
+      const netOrderProductPaise = Math.max(0, rawSubtotalPaise - orderCouponDiscountPaise);
+      const returnedNetProductPaise = Math.max(0, returnedItemsAmountPaise - returnedCouponDiscountPaise);
       const orderAmountPaise =
-        (order as any).coinOrderAmountPaise ?? rupeesToPaise(order.subtotal || 0);
+        (order as any).coinOrderAmountPaise ?? netOrderProductPaise;
       const isFullReturn =
         totalOrderUnits === 0 ||
         returnedUnits >= totalOrderUnits ||
-        returnedItemsAmountPaise >= orderAmountPaise;
-      const remainingOrderAmountPaise = Math.max(0, orderAmountPaise - returnedItemsAmountPaise);
+        (orderCouponDiscountPaise > 0
+          ? returnedNetProductPaise >= netOrderProductPaise
+          : returnedItemsAmountPaise >= orderAmountPaise);
+      const remainingOrderAmountPaise = Math.max(
+        0,
+        orderCouponDiscountPaise > 0
+          ? netOrderProductPaise - returnedNetProductPaise
+          : orderAmountPaise - returnedItemsAmountPaise,
+      );
 
-      // Refund only the money ACTUALLY PAID for the returned items (pro-rata after coins).
+      // Refund only the money ACTUALLY PAID for the returned items (net of coupon & coins).
       const coinsUsedTotal = Number((order as any).coinsUsed || 0);
       const coinDiscountPaise = Number((order as any).coinDiscountPaise || coinsToPaise(coinsUsedTotal));
       let refundAmountRupees = Number(order.grandTotal || 0);
-      if (!isFullReturn && orderAmountPaise > 0) {
-        const grossPaidBeforeCoinsPaise = Math.max(0, rupeesToPaise(order.grandTotal || 0) + coinDiscountPaise);
-        const sharePaidPaise = Math.round(
-          (grossPaidBeforeCoinsPaise * returnedItemsAmountPaise) / orderAmountPaise,
-        );
-        const shareCoinDiscountPaise = Math.round(
-          (coinDiscountPaise * returnedItemsAmountPaise) / orderAmountPaise,
-        );
-        refundAmountRupees = Math.max(
-          0,
-          Math.min(
-            Number(order.grandTotal || 0),
-            Math.round(sharePaidPaise - shareCoinDiscountPaise) / 100,
-          ),
-        );
+      if (!isFullReturn && (netOrderProductPaise > 0 || orderAmountPaise > 0)) {
+        if (orderCouponDiscountPaise > 0 && netOrderProductPaise > 0) {
+          const orderGstPaise = rupeesToPaise(Number(order.gstAmount || 0));
+          const gstSharePaise =
+            orderGstPaise > 0
+              ? Math.round((orderGstPaise * returnedNetProductPaise) / netOrderProductPaise)
+              : 0;
+          const coinSharePaise =
+            coinDiscountPaise > 0 && orderAmountPaise > 0
+              ? Math.round((coinDiscountPaise * returnedNetProductPaise) / orderAmountPaise)
+              : 0;
+          refundAmountRupees = Math.max(
+            0,
+            Math.min(
+              Number(order.grandTotal || 0),
+              Math.round(returnedNetProductPaise + gstSharePaise - coinSharePaise) / 100,
+            ),
+          );
+        } else {
+          const grossPaidBeforeCoinsPaise = Math.max(0, rupeesToPaise(order.grandTotal || 0) + coinDiscountPaise);
+          const sharePaidPaise = Math.round(
+            (grossPaidBeforeCoinsPaise * returnedItemsAmountPaise) / orderAmountPaise,
+          );
+          const shareCoinDiscountPaise = Math.round(
+            (coinDiscountPaise * returnedItemsAmountPaise) / orderAmountPaise,
+          );
+          refundAmountRupees = Math.max(
+            0,
+            Math.min(
+              Number(order.grandTotal || 0),
+              Math.round(sharePaidPaise - shareCoinDiscountPaise) / 100,
+            ),
+          );
+        }
       }
 
       const updated = await this.prisma.$transaction(async (tx) => {
@@ -999,7 +1049,7 @@ export class OrdersService {
           orderNumber: order.orderNumber,
           userId: order.userId,
           status: "ONLINE_REFUND_INITIATED",
-          refundAmount: order.grandTotal,
+          refundAmount: refundAmountRupees,
         });
       }
 
@@ -1336,6 +1386,8 @@ export class OrdersService {
       orderNumber: order.orderNumber,
       createdAt: order.createdAt,
       subtotal: order.subtotal,
+      couponCode: (order as any).couponCode ?? null,
+      couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
       coinsUsed: (order as any).coinsUsed ?? 0,
       coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
       gstPercentage: order.gstPercentage,
@@ -1404,6 +1456,8 @@ export class OrdersService {
         items: invoiceItems,
         summary: {
           subtotal: order.subtotal,
+          couponCode: (order as any).couponCode ?? null,
+          couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
           coinsUsed: (order as any).coinsUsed ?? 0,
           coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
           taxBreakdown: {

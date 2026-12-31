@@ -25,6 +25,7 @@ import { ReviewsModule } from './modules/reviews/reviews.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { RecommendationModule } from './modules/recommendation/recommendation.module';
 import { KickCoinsModule } from './modules/kickcoins/kickcoins.module';
+import { CouponsModule } from './modules/coupons/coupons.module';
 import { RequestIdMiddleware } from './common/middleware/request-id.middleware';
 import { AuditService } from './common/services/audit.service';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -78,6 +79,7 @@ import { VaultModule as AdminVaultModule } from './modules/admin/vault/vault.mod
     NotificationsModule,
     RecommendationModule,
     KickCoinsModule,
+    CouponsModule,
     CategoriesModule,
     AdminAuthModule,
     DashboardModule,

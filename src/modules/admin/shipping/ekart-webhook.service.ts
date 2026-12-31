@@ -15,6 +15,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PaymentsService } from '../../payments/payments.service';
 import { KickCoinsService } from '../../kickcoins/kickcoins.service';
+import { CouponsService } from '../../coupons/coupons.service';
 import * as crypto from 'crypto';
 import { OrderTrackingEventsService } from './order-tracking-events.service';
 import { ParsedTrackingEvent, parseProviderTimestamp } from './tracking-events.util';
@@ -103,6 +104,8 @@ export class EkartWebhookService {
     protected readonly paymentsService?: PaymentsService,
     @Optional()
     protected readonly kickCoinsService?: KickCoinsService,
+    @Optional()
+    protected readonly couponsService?: CouponsService,
   ) {}
 
   verifyHmacSignature(
@@ -798,6 +801,13 @@ export class EkartWebhookService {
         if (items.length > 0 && order.cancellationRestock !== false) {
           await this.prisma.$transaction(async (tx) => {
             await restoreOrderStockOnce(tx, order.id, items, { restock: true });
+            if (this.couponsService) {
+              await this.couponsService.releaseRedemptionForOrder(
+                tx,
+                order.id,
+                order.cancelReason || 'Cancelled by courier',
+              );
+            }
             if (this.kickCoinsService) {
               await this.kickCoinsService.handleOrderCancelledOrRto(tx, {
                 orderId: order.id,
@@ -880,6 +890,15 @@ export class EkartWebhookService {
         const shouldRestock =
           fullOrder.cancellationRestock !== false &&
           isStockDeductedForOrder(fullOrder);
+
+        if (this.couponsService) {
+          await this.couponsService.releaseRedemptionForOrder(
+            tx,
+            order.id,
+            fullOrder.rtoReason || 'Parcel returned to origin (RTO)',
+            now,
+          );
+        }
 
         if (this.kickCoinsService) {
           await this.kickCoinsService.handleOrderCancelledOrRto(tx, {

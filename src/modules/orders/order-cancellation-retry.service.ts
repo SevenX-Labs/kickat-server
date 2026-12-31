@@ -7,6 +7,7 @@ import { StockAlertService } from '../notifications/stock-alert.service';
 import { PaymentsService } from '../payments/payments.service';
 import { ShippingService } from '../admin/shipping/shipping.service';
 import { OrderTrackingEventsService } from '../admin/shipping/order-tracking-events.service';
+import { CouponsService } from '../coupons/coupons.service';
 import { executeOrderCancellation } from './order-cancellation-flow.util';
 
 /**
@@ -28,6 +29,7 @@ export class OrderCancellationRetryService {
     @Optional() private readonly paymentsService?: PaymentsService,
     @Optional() private readonly shippingService?: ShippingService,
     @Optional() private readonly trackingEventsService?: OrderTrackingEventsService,
+    @Optional() private readonly couponsService?: CouponsService,
   ) {}
 
   @Cron(CronExpression.EVERY_5_MINUTES)
@@ -79,6 +81,7 @@ export class OrderCancellationRetryService {
             notificationsService: this.notificationsService,
             stockAlertService: this.stockAlertService,
             trackingEventsService: this.trackingEventsService,
+            couponsService: this.couponsService,
           },
           {
             order,

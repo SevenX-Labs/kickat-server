@@ -16,6 +16,7 @@ import { hidePrivateData } from '../../common/utils/private-data.util';
 import { ShippingService } from '../admin/shipping/shipping.service';
 import { KickCoinsService } from '../kickcoins/kickcoins.service';
 import { rupeesToPaise } from '../kickcoins/kickcoins-rules.util';
+import { CouponsService } from '../coupons/coupons.service';
 import { RazorpayService } from './razorpay.service';
 import {
   CreatePaymentOrderDto,
@@ -71,6 +72,7 @@ export class PaymentsService {
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly shippingService?: ShippingService,
     @Optional() private readonly kickCoinsService?: KickCoinsService,
+    @Optional() private readonly couponsService?: CouponsService,
   ) {}
 
   /**
@@ -213,6 +215,11 @@ export class PaymentsService {
         where: { userId: order.userId, isFulfilled: false },
         data: { isFulfilled: true },
       });
+
+      // Coupons: promote RESERVED redemption to COMMITTED strictly AFTER payment confirms.
+      if (this.couponsService) {
+        await this.couponsService.commitRedemptionForOrder(tx, orderId);
+      }
 
       // KickCoins: commit reserved coins & issue scratch card strictly AFTER payment confirms.
       if (this.kickCoinsService) {

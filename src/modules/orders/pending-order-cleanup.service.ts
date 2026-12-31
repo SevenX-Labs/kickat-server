@@ -3,6 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { OrderStatusEnum, PaymentStatusEnum } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { KickCoinsService } from '../kickcoins/kickcoins.service';
+import { CouponsService } from '../coupons/coupons.service';
 
 /**
  * Issue 2 cleanup job.
@@ -30,6 +31,7 @@ export class PendingOrderCleanupService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly kickCoinsService?: KickCoinsService,
+    @Optional() private readonly couponsService?: CouponsService,
   ) {}
 
   @Cron(CronExpression.EVERY_5_MINUTES)
@@ -113,25 +115,34 @@ export class PendingOrderCleanupService {
         });
 
         if (cancelled.count > 0) {
-          if (this.kickCoinsService) {
+          if (this.kickCoinsService || this.couponsService) {
             await this.prisma
               .$transaction(async (tx) => {
-                const fullOrder = await tx.order.findUnique({
-                  where: { id: order.id },
-                  select: { userId: true },
-                });
-                if (fullOrder?.userId) {
-                  await this.kickCoinsService!.handleOrderCancelledOrRto(tx, {
-                    orderId: order.id,
-                    userId: fullOrder.userId,
-                    reason: 'Payment timeout',
-                    isCustomerCancelled: false,
+                if (this.couponsService) {
+                  await this.couponsService.releaseRedemptionForOrder(
+                    tx,
+                    order.id,
+                    'Payment timeout',
+                  );
+                }
+                if (this.kickCoinsService) {
+                  const fullOrder = await tx.order.findUnique({
+                    where: { id: order.id },
+                    select: { userId: true },
                   });
+                  if (fullOrder?.userId) {
+                    await this.kickCoinsService!.handleOrderCancelledOrRto(tx, {
+                      orderId: order.id,
+                      userId: fullOrder.userId,
+                      reason: 'Payment timeout',
+                      isCustomerCancelled: false,
+                    });
+                  }
                 }
               })
-              .catch((kcErr: any) =>
+              .catch((relErr: any) =>
                 this.logger.warn(
-                  `Failed to release reserved KickCoins for timed-out order ${order.orderNumber}: ${kcErr?.message}`,
+                  `Failed to release reserved coupons/KickCoins for timed-out order ${order.orderNumber}: ${relErr?.message}`,
                 ),
               );
           }

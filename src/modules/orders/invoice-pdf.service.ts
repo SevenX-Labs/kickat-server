@@ -12,6 +12,8 @@ export interface InvoicePdfData {
   paymentStatus: string;
   subtotal: number;
   discountTotal?: number | null;
+  couponCode?: string | null;
+  couponDiscount?: number | null;
   coinsUsed?: number | null;
   coinDiscount?: number | null;
   gstAmount?: number | null;
@@ -468,8 +470,13 @@ export class InvoicePdfService {
         // Subtotal
         addSummaryRow("Subtotal:", `Rs. ${Number(orderData.subtotal).toFixed(2)}`);
 
-        // Discount
-        if (orderData.discountTotal && orderData.discountTotal > 0) {
+        // Discount / Coupon
+        if (orderData.couponDiscount && Number(orderData.couponDiscount) > 0) {
+          const couponLabel = orderData.couponCode
+            ? `Coupon (${orderData.couponCode}):`
+            : "Coupon Discount:";
+          addSummaryRow(couponLabel, `- Rs. ${Number(orderData.couponDiscount).toFixed(2)}`, true, true);
+        } else if (orderData.discountTotal && orderData.discountTotal > 0) {
           addSummaryRow("Discount:", `- Rs. ${Number(orderData.discountTotal).toFixed(2)}`, true, true);
         }
 

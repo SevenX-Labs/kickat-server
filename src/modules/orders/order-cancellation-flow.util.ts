@@ -34,6 +34,7 @@ export interface CancellationDeps {
   stockAlertService?: any;
   trackingEventsService?: any;
   kickCoinsService?: any;
+  couponsService?: any;
 }
 
 export interface ExecuteCancellationParams {
@@ -334,6 +335,15 @@ async function finalizeInstantCancellation(
           restock: true,
         })
       : { restored: false, events: [] };
+
+    if (deps.couponsService) {
+      await deps.couponsService.releaseRedemptionForOrder(
+        tx,
+        order.id,
+        params.reasonLabel,
+        now,
+      );
+    }
 
     if (deps.kickCoinsService) {
       await deps.kickCoinsService.handleOrderCancelledOrRto(tx, {

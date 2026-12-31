@@ -22,6 +22,7 @@ import { PaymentMethodType } from '../payments/dto/create-payment-order.dto';
 import { ShippingService } from '../admin/shipping/shipping.service'; import { Optional } from '@nestjs/common';
 import { KickCoinsService } from '../kickcoins/kickcoins.service';
 import { rupeesToPaise } from '../kickcoins/kickcoins-rules.util';
+import { CouponsService } from '../coupons/coupons.service';
 import { ValidateAddressDto } from './dto/validate-address.dto';
 import {
   CheckoutPaymentMethodEnum,
@@ -48,6 +49,7 @@ export class CheckoutService {
     @Optional() private readonly paymentsService?: PaymentsService,
     @Optional() private readonly configService?: ConfigService,
     @Optional() private readonly kickCoinsService?: KickCoinsService,
+    @Optional() private readonly couponsService?: CouponsService,
   ) {}
 
   /**
@@ -129,6 +131,7 @@ export class CheckoutService {
     subtotal: number,
     applyOptionalExtraFee: boolean = false,
     paymentMethod?: string,
+    couponDiscount: number = 0,
   ) {
     const [delivery, tax, payment] = await Promise.all([
       this.settingsService.getDeliverySettingsRaw(),
@@ -143,6 +146,7 @@ export class CheckoutService {
       applyOptionalExtraFee,
       paymentMethod,
       payment,
+      couponDiscount,
     );
   }
 
@@ -204,11 +208,21 @@ export class CheckoutService {
       );
       const originalPrice = variant ? variant.price : product.price;
       const subtotal = unitPrice * qty;
-      const fees = await this.computeFees(subtotal);
+      const baseFees = await this.computeFees(subtotal);
+      const couponEval = this.couponsService
+        ? await this.couponsService.evaluateForCustomer(userId, {
+            orderAmountPaise: rupeesToPaise(subtotal),
+            grandTotalBeforeCouponPaise: rupeesToPaise(baseFees.grandTotal),
+          })
+        : null;
+      const fees = couponEval?.applied
+        ? await this.computeFees(subtotal, false, undefined, couponEval.applied.discountRupees)
+        : baseFees;
       const kickcoins = this.kickCoinsService
         ? await this.kickCoinsService.getCheckoutQuote(userId, {
-            orderAmountPaise: rupeesToPaise(subtotal),
+            orderAmountPaise: Math.max(0, rupeesToPaise(subtotal) - (couponEval?.applied?.discountPaise ?? 0)),
             grandTotalBeforeCoinsPaise: rupeesToPaise(fees.grandTotal),
+            hasActiveCoupon: Boolean(couponEval?.applied),
           })
         : null;
 
@@ -241,6 +255,9 @@ export class CheckoutService {
           itemCount: qty,
           ...fees,
         },
+        ...(couponEval?.applied
+          ? { coupon: { ...couponEval.applied, autoApplied: couponEval.autoApplied } }
+          : {}),
         ...(kickcoins ? { kickcoins } : {}),
         addresses,
         paymentMethods: ["UPI", "CARD", "WALLET", "NETBANKING", "COD"],
@@ -280,11 +297,21 @@ export class CheckoutService {
       subtotal += price * item.quantity;
     }
 
-    const fees = await this.computeFees(subtotal);
+    const baseFees = await this.computeFees(subtotal);
+    const couponEval = this.couponsService
+      ? await this.couponsService.evaluateForCustomer(userId, {
+          orderAmountPaise: rupeesToPaise(subtotal),
+          grandTotalBeforeCouponPaise: rupeesToPaise(baseFees.grandTotal),
+        })
+      : null;
+    const fees = couponEval?.applied
+      ? await this.computeFees(subtotal, false, undefined, couponEval.applied.discountRupees)
+      : baseFees;
     const kickcoins = this.kickCoinsService
       ? await this.kickCoinsService.getCheckoutQuote(userId, {
-          orderAmountPaise: rupeesToPaise(subtotal),
+          orderAmountPaise: Math.max(0, rupeesToPaise(subtotal) - (couponEval?.applied?.discountPaise ?? 0)),
           grandTotalBeforeCoinsPaise: rupeesToPaise(fees.grandTotal),
+          hasActiveCoupon: Boolean(couponEval?.applied),
         })
       : null;
 
@@ -303,6 +330,9 @@ export class CheckoutService {
         itemCount: cartItems.reduce((acc, i) => acc + i.quantity, 0),
         ...fees,
       },
+      ...(couponEval?.applied
+        ? { coupon: { ...couponEval.applied, autoApplied: couponEval.autoApplied } }
+        : {}),
       ...(kickcoins ? { kickcoins } : {}),
       addresses,
       paymentMethods: ['UPI', 'CARD', 'WALLET', 'NETBANKING', 'COD'],
@@ -819,20 +849,55 @@ export class CheckoutService {
       }
     }
 
-    const deliveryFee = fees.deliveryFee;
-    const codFee = fees.codFee;
-    const grandTotalBeforeCoins = fees.grandTotal;
-    const orderAmountPaise = rupeesToPaise(subtotal);
+    const rawOrderAmountPaise = rupeesToPaise(subtotal);
+    const baseGrandTotalBeforeCouponPaise = rupeesToPaise(fees.grandTotal);
+
+    // Preview coupon discount before COD limits & expectedTotal check.
+    // The authoritative row-locked reservation happens inside the DB transaction below.
+    let previewCouponDiscountPaise = 0;
+    let previewCouponApplied = false;
+    if (this.couponsService) {
+      const hasExplicitCoupon = Boolean(dto.couponCode && dto.couponCode.trim());
+      const couponPreview = await this.couponsService.evaluateForCustomer(userId, {
+        code: hasExplicitCoupon ? dto.couponCode : undefined,
+        skipAutoApply: Boolean(dto.skipAutoApply),
+        orderAmountPaise: rawOrderAmountPaise,
+        grandTotalBeforeCouponPaise: baseGrandTotalBeforeCouponPaise,
+      });
+      if (hasExplicitCoupon && !couponPreview.applied) {
+        throw new BadRequestException(couponPreview.error || 'This coupon cannot be applied.');
+      }
+      if (couponPreview.applied) {
+        previewCouponDiscountPaise = couponPreview.applied.discountPaise;
+        previewCouponApplied = true;
+      }
+    }
+
+    const effectiveFees =
+      previewCouponDiscountPaise > 0
+        ? await this.computeFees(
+            subtotal,
+            dto.applyExtraFee ?? false,
+            dto.paymentMethod,
+            previewCouponDiscountPaise / 100,
+          )
+        : fees;
+
+    const deliveryFee = effectiveFees.deliveryFee;
+    const codFee = effectiveFees.codFee;
+    const grandTotalBeforeCoins = effectiveFees.grandTotal;
+    const orderAmountPaise = Math.max(0, rawOrderAmountPaise - previewCouponDiscountPaise);
     const grandTotalBeforeCoinsPaise = rupeesToPaise(grandTotalBeforeCoins);
+    const effectiveHasActiveCoupon = Boolean(dto.hasActiveCoupon || previewCouponApplied);
 
     // Preview KickCoins discount only for COD min/max & expectedTotal checks.
-    // The authoritative atomic reservation happens inside the DB transaction below.
+    // Coupons and KickCoins are mutually exclusive (coupon wins when active).
     let previewCoinDiscountPaise = 0;
-    if (dto.useKickCoins && this.kickCoinsService && !dto.hasActiveCoupon) {
+    if (dto.useKickCoins && this.kickCoinsService && !effectiveHasActiveCoupon) {
       const quote = await this.kickCoinsService.getCheckoutQuote(userId, {
         orderAmountPaise,
         grandTotalBeforeCoinsPaise,
-        hasActiveCoupon: dto.hasActiveCoupon,
+        hasActiveCoupon: effectiveHasActiveCoupon,
       });
       if (quote.eligible) {
         previewCoinDiscountPaise = quote.discountPaise;
@@ -879,6 +944,12 @@ export class CheckoutService {
       // Execute atomic stock deduction, order creation, cart clearing, and reservation fulfillment in one transaction
       const stockChangeEvents: Array<{ productId: string; variantId?: string | null; previousStock: number; newStock: number; productName?: string; variantName?: string | null }> = [];
       let issuedScratchCard: any = null;
+      let appliedCouponSummary: {
+        code: string;
+        discountPaise: number;
+        discountRupees: number;
+        autoApplied: boolean;
+      } | null = null;
       const order = await this.prisma.$transaction(async (tx) => {
         // 1. Stock.
         //
@@ -999,10 +1070,10 @@ export class CheckoutService {
             subtotal,
             deliveryFee,
             codFee,
-            gstPercentage: fees.gstPercentage,
-            gstAmount: fees.gstAmount,
-            extraFeeName: fees.extraFeeName,
-            extraFeeAmount: fees.extraFeeAmount,
+            gstPercentage: effectiveFees.gstPercentage,
+            gstAmount: effectiveFees.gstAmount,
+            extraFeeName: effectiveFees.extraFeeName,
+            extraFeeAmount: effectiveFees.extraFeeAmount,
             grandTotal: grandTotalBeforeCoins,
             coinOrderAmountPaise: orderAmountPaise,
             idempotencyKey,
@@ -1011,21 +1082,98 @@ export class CheckoutService {
               create: orderItemDataList,
             },
           },
+          include: { items: true },
         });
 
+        // 2a. Reserve/commit Coupon atomically (row-locked) before KickCoins so
+        //     mutual exclusion is enforced strictly server-side.
+        let orderHasCoupon = Boolean(dto.hasActiveCoupon);
+        let netOrderAmountPaise = rawOrderAmountPaise;
+        let currentGrandTotalBeforeCoins = grandTotalBeforeCoins;
+        if (this.couponsService) {
+          const reservedCoupon = await this.couponsService.reserveCouponForOrder(tx, {
+            userId,
+            orderId: createdOrder.id,
+            code: dto.couponCode && dto.couponCode.trim() ? dto.couponCode : undefined,
+            skipAutoApply: Boolean(dto.skipAutoApply),
+            orderAmountPaise: rawOrderAmountPaise,
+            grandTotalBeforeCouponPaise: baseGrandTotalBeforeCouponPaise,
+            commitImmediately: !isOnlinePayment,
+            now: createdOrder.createdAt,
+          });
+          if (reservedCoupon && reservedCoupon.discountPaise > 0) {
+            orderHasCoupon = true;
+            netOrderAmountPaise = Math.max(0, rawOrderAmountPaise - reservedCoupon.discountPaise);
+            const authoritativeFees = await this.computeFees(
+              subtotal,
+              dto.applyExtraFee ?? false,
+              dto.paymentMethod,
+              reservedCoupon.discountRupees,
+            );
+            currentGrandTotalBeforeCoins = authoritativeFees.grandTotal;
+            const itemSplits = this.couponsService.allocateAcrossItems(
+              createdOrder.items || orderItemDataList,
+              reservedCoupon.discountPaise,
+            );
+            if (Array.isArray(createdOrder.items) && typeof tx.orderItem?.update === 'function') {
+              for (let i = 0; i < createdOrder.items.length; i++) {
+                await tx.orderItem.update({
+                  where: { id: createdOrder.items[i].id },
+                  data: { couponDiscountPaise: itemSplits[i] ?? 0 },
+                });
+              }
+            }
+            await tx.order.update({
+              where: { id: createdOrder.id },
+              data: {
+                couponId: reservedCoupon.couponId,
+                couponCode: reservedCoupon.code,
+                couponType: reservedCoupon.type,
+                couponValue: reservedCoupon.value,
+                couponMaxDiscountPaise: reservedCoupon.maxDiscountPaise,
+                couponDiscountPaise: reservedCoupon.discountPaise,
+                couponOrderAmountPaise: rawOrderAmountPaise,
+                gstPercentage: authoritativeFees.gstPercentage,
+                gstAmount: authoritativeFees.gstAmount,
+                deliveryFee: authoritativeFees.deliveryFee,
+                codFee: authoritativeFees.codFee,
+                extraFeeAmount: authoritativeFees.extraFeeAmount,
+                grandTotal: currentGrandTotalBeforeCoins,
+                coinOrderAmountPaise: netOrderAmountPaise,
+              },
+            });
+            (createdOrder as any).couponId = reservedCoupon.couponId;
+            (createdOrder as any).couponCode = reservedCoupon.code;
+            (createdOrder as any).couponType = reservedCoupon.type;
+            (createdOrder as any).couponValue = reservedCoupon.value;
+            (createdOrder as any).couponMaxDiscountPaise = reservedCoupon.maxDiscountPaise;
+            (createdOrder as any).couponDiscountPaise = reservedCoupon.discountPaise;
+            (createdOrder as any).couponOrderAmountPaise = rawOrderAmountPaise;
+            createdOrder.gstAmount = authoritativeFees.gstAmount;
+            createdOrder.grandTotal = currentGrandTotalBeforeCoins;
+            createdOrder.coinOrderAmountPaise = netOrderAmountPaise;
+            appliedCouponSummary = {
+              code: reservedCoupon.code,
+              discountPaise: reservedCoupon.discountPaise,
+              discountRupees: reservedCoupon.discountRupees,
+              autoApplied: reservedCoupon.autoApplied,
+            };
+          }
+        }
+
         // 2b. Reserve/commit KickCoins atomically using wallet row lock + FIFO lots
-        if (dto.useKickCoins && this.kickCoinsService && !dto.hasActiveCoupon) {
+        if (dto.useKickCoins && this.kickCoinsService && !orderHasCoupon) {
           const reserved = await this.kickCoinsService.reserveCoinsForOrder(tx, {
             userId,
             orderId: createdOrder.id,
-            orderAmountPaise,
-            grandTotalBeforeCoinsPaise,
-            hasActiveCoupon: dto.hasActiveCoupon,
+            orderAmountPaise: netOrderAmountPaise,
+            grandTotalBeforeCoinsPaise: rupeesToPaise(currentGrandTotalBeforeCoins),
+            hasActiveCoupon: orderHasCoupon,
             commitImmediately: !isOnlinePayment,
           });
           if (reserved.coinsUsed > 0) {
             const finalGrandTotal = roundCurrency(
-              Math.max(1, grandTotalBeforeCoins - reserved.discountPaise / 100),
+              Math.max(1, currentGrandTotalBeforeCoins - reserved.discountPaise / 100),
             );
             await tx.order.update({
               where: { id: createdOrder.id },
@@ -1047,7 +1195,7 @@ export class CheckoutService {
           issuedScratchCard = await this.kickCoinsService.issueScratchCardForOrder(tx, {
             orderId: createdOrder.id,
             userId,
-            orderAmountPaise,
+            orderAmountPaise: netOrderAmountPaise,
             orderCreatedAt: createdOrder.createdAt,
           });
         }
@@ -1082,6 +1230,9 @@ export class CheckoutService {
           orderNumber: order.orderNumber,
           status: order.orderStatus,
           grandTotal: order.grandTotal,
+          couponCode: (order as any).couponCode ?? null,
+          couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
+          couponAutoApplied: Boolean((appliedCouponSummary as any)?.autoApplied),
           requiresPayment: true,
           payment,
         };
@@ -1120,6 +1271,9 @@ export class CheckoutService {
         orderNumber: order.orderNumber,
         status: order.orderStatus,
         grandTotal: order.grandTotal,
+        couponCode: (order as any).couponCode ?? null,
+        couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
+        couponAutoApplied: Boolean((appliedCouponSummary as any)?.autoApplied),
         coinsUsed: order.coinsUsed ?? 0,
         coinDiscount: (order.coinDiscountPaise ?? 0) / 100,
         ...(issuedScratchCard ? { scratchCard: issuedScratchCard } : {}),

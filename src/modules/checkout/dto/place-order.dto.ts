@@ -102,4 +102,13 @@ export class PlaceOrderDto {
   @IsOptional()
   @IsBoolean({ message: "hasActiveCoupon must be a boolean" })
   hasActiveCoupon?: boolean;
+
+  @IsOptional()
+  @IsString({ message: "couponCode must be a string" })
+  @Length(0, 40)
+  couponCode?: string;
+
+  @IsOptional()
+  @IsBoolean({ message: "skipAutoApply must be a boolean" })
+  skipAutoApply?: boolean;
 }
