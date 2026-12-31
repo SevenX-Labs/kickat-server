@@ -111,6 +111,19 @@ describe('Banner rules', () => {
     expect(fixed.autoApplyText).toBeNull();
   });
 
+  it('treats single imageUrl banners as live on desktop and mobile', () => {
+    const singleImg = baseBanner({
+      bannerKind: 'IMAGE',
+      couponId: null,
+      coupon: null,
+      imageUrl: 'https://cdn.kickat.in/banners/hero.webp',
+      mobileImageUrl: null,
+    });
+    expect(isBannerLiveNow(singleImg, now)).toBe(true);
+    expect(serializePublicBanner(singleImg).imageUrl).toBe('https://cdn.kickat.in/banners/hero.webp');
+    expect(serializePublicBanner(singleImg).mobileImageUrl).toBeNull();
+  });
+
   it('serializes unsafe links back to /shop and strips private fields', () => {
     const serialized = serializePublicBanner(baseBanner({ linkUrl: 'javascript:alert(1)' }));
     expect(serialized.linkUrl).toBe('/shop');

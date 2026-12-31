@@ -175,6 +175,12 @@ export class AdminBannersService {
       dto.mobileImageUrl !== undefined
         ? dto.mobileImageUrl?.trim() || null
         : existing?.mobileImageUrl || null;
+    if (imageUrl && !isSafeBannerLink(imageUrl)) {
+      throw new BadRequestException('Image URL must be an https:// URL or relative / path.');
+    }
+    if (mobileImageUrl && !isSafeBannerLink(mobileImageUrl)) {
+      throw new BadRequestException('Mobile image URL must be an https:// URL or relative / path.');
+    }
     const imageAlt =
       dto.imageAlt !== undefined ? dto.imageAlt?.trim() || null : existing?.imageAlt || null;
 
@@ -189,11 +195,8 @@ export class AdminBannersService {
         throw new BadRequestException('Selected coupon was not found or is archived.');
       }
     } else {
-      if (!imageUrl) {
-        throw new BadRequestException('Desktop image is required for an Image Banner.');
-      }
-      if (!mobileImageUrl) {
-        throw new BadRequestException('Mobile image is required for an Image Banner.');
+      if (!imageUrl && !mobileImageUrl) {
+        throw new BadRequestException('Banner image is required for an Image Banner.');
       }
       if (!imageAlt || imageAlt.length < 2) {
         throw new BadRequestException('Image description (alt text) is required.');
@@ -215,8 +218,8 @@ export class AdminBannersService {
       subtext: dto.subtext !== undefined ? dto.subtext?.trim() || null : existing?.subtext || null,
       buttonText:
         dto.buttonText !== undefined ? dto.buttonText?.trim() || null : existing?.buttonText || null,
-      imageUrl,
-      mobileImageUrl: bannerKind === 'IMAGE' ? mobileImageUrl : null,
+      imageUrl: imageUrl || mobileImageUrl,
+      mobileImageUrl: bannerKind === 'IMAGE' && imageUrl ? mobileImageUrl : null,
       imageAlt: imageAlt || internalName,
       textAlign: dto.textAlign ?? existing?.textAlign ?? 'LEFT',
       textTone: dto.textTone ?? existing?.textTone ?? 'LIGHT',
