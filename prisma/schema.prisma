@@ -539,10 +539,19 @@ model Order {
   deliveryDate         DateTime?
   deliverySlot         String?
   deliveryInstructions String?
-  cancelReason         String?
-  cancelReasonCode     String?
-  cancelReasonOther    String?
-  cancelledAt          DateTime?
+  cancelReason             String?
+  cancelReasonCode         String?
+  cancelReasonOther        String?
+  cancelledAt              DateTime?
+  cancellationState        String?
+  cancellationRequestedAt  DateTime?
+  cancellationActor        String?
+  cancellationRestock      Boolean           @default(true)
+  courierCancelStatus      String?
+  courierCancelAttempts    Int               @default(0)
+  courierCancelError       String?
+  courierCancelNextRetryAt DateTime?
+  stockRestoredAt          DateTime?
   trackingNumber       String?
   courierPartner       String?
   estimatedDelivery    DateTime?
@@ -567,6 +576,8 @@ model Order {
   @@index([orderStatus])
   @@index([userId, createdAt])
   @@index([addressId])
+  @@index([cancellationState])
+  @@index([courierCancelStatus, courierCancelNextRetryAt])
   @@map("orders")
 }
 
