@@ -88,6 +88,13 @@ export class SiteRefreshService implements OnModuleDestroy {
     this.schedule();
   }
 
+  bannersChanged(): void {
+    this.tags.add('home');
+    this.tags.add('banners');
+    this.paths.add('/');
+    this.schedule();
+  }
+
   /**
    * Orders, cancellations and returns change stock in many places. Looking for recent
    * changes finds them all without adding anything to the payment code.
@@ -149,6 +156,16 @@ export class SiteRefreshService implements OnModuleDestroy {
 
     try {
       await this.redis.del(CacheKeys.catalog());
+      if (tags.has('banners') || tags.has('home')) {
+        await this.redis.del([
+          CacheKeys.banners(),
+          CacheKeys.homeFeed(),
+          CacheKeys.homeFeed('DOG'),
+          CacheKeys.homeFeed('CAT'),
+          CacheKeys.homeFeed('BIRD'),
+          CacheKeys.homeFeed('FISH'),
+        ]);
+      }
       if (products.length > 0) await this.addProductPages(products, tags, paths);
       if (tags.has('categories')) await this.addCategoryPages(paths);
       if (this.isSetUp() && tags.size > 0) {

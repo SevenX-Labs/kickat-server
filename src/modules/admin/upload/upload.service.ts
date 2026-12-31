@@ -11,7 +11,7 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { MulterFile } from './dto/upload.dto';
 
-export type StorageNamespace = 'categories' | 'products' | 'blogs';
+export type StorageNamespace = 'categories' | 'products' | 'blogs' | 'banners';
 
 export interface UploadedFileResponse {
   success: boolean;
@@ -90,6 +90,7 @@ export class UploadService {
     if (normalized === 'product' || normalized === 'products')
       return 'products/';
     if (normalized === 'blog' || normalized === 'blogs') return 'blogs/';
+    if (normalized === 'banner' || normalized === 'banners') return 'banners/';
     return 'categories/';
   }
 
@@ -182,8 +183,40 @@ export class UploadService {
       .replace(/[^a-zA-Z0-9.-]/g, '_')
       .replace(/\.[^/.]+$/, '');
     const folderPrefix = this.resolveFolderPrefix(type);
-    const fileName = `${folderPrefix}${Date.now()}-${cleanFileName}-${randomUUID().substring(0, 8)}${ext}`;
-    const fileSizeMb = (file.size / (1024 * 1024)).toFixed(2);
+    const isBannerUpload = folderPrefix === 'banners/';
+    let uploadBuffer = file.buffer;
+    let uploadMime = file.mimetype;
+    let finalExt = ext;
+    let avifSiblingBuffer: Buffer | null = null;
+
+    if (
+      isBannerUpload &&
+      !['image/svg+xml', 'image/gif'].includes(file.mimetype)
+    ) {
+      try {
+        // Dynamic import keeps non-banner uploads & unit mocks unaffected.
+        const sharpMod = await import('sharp');
+        const sharp = (sharpMod as any).default || sharpMod;
+        uploadBuffer = await sharp(file.buffer)
+          .rotate()
+          .webp({ quality: 82 })
+          .toBuffer();
+        uploadMime = 'image/webp';
+        finalExt = '.webp';
+        avifSiblingBuffer = await sharp(file.buffer)
+          .rotate()
+          .avif({ quality: 55 })
+          .toBuffer();
+      } catch (optErr: any) {
+        this.logger.warn(
+          `Banner WebP/AVIF optimization skipped: ${optErr?.message || optErr}`,
+        );
+      }
+    }
+
+    const baseKey = `${folderPrefix}${Date.now()}-${cleanFileName}-${randomUUID().substring(0, 8)}`;
+    const fileName = `${baseKey}${finalExt}`;
+    const fileSizeMb = (uploadBuffer.length / (1024 * 1024)).toFixed(2);
 
     if (!this.supabaseClient) {
       throw new ServiceUnavailableException(
@@ -193,11 +226,19 @@ export class UploadService {
 
     const bucket = this.supabaseClient.storage.from(this.bucketName);
     try {
-      const { error } = await bucket.upload(fileName, file.buffer, {
-        contentType: file.mimetype,
+      const { error } = await bucket.upload(fileName, uploadBuffer, {
+        contentType: uploadMime,
         upsert: true,
       });
       if (error) throw error;
+      if (avifSiblingBuffer) {
+        await bucket
+          .upload(`${baseKey}.avif`, avifSiblingBuffer, {
+            contentType: 'image/avif',
+            upsert: true,
+          })
+          .catch(() => {});
+      }
     } catch (err: unknown) {
       const reason = err instanceof Error ? err.message : String(err);
       this.logger.error(`Supabase upload failed: ${reason}`);
@@ -211,9 +252,9 @@ export class UploadService {
       message: 'File uploaded successfully to Supabase Storage',
       url: bucket.getPublicUrl(fileName).data.publicUrl,
       filename: fileName,
-      size: file.size,
+      size: uploadBuffer.length,
       sizeMb: `${fileSizeMb} MB`,
-      mimetype: file.mimetype,
+      mimetype: uploadMime,
       storageProvider: 'supabase',
       bucket: this.bucketName,
     };

@@ -27,6 +27,18 @@ export class CouponsController {
   }
 
   /**
+   * Authenticated check used to hide FIRST_ORDER banners from returning customers
+   * on the client without putting personal data into the cached homepage.
+   */
+  @Get('first-order-eligible')
+  @Auth()
+  @Header('Cache-Control', 'no-store')
+  @Throttle({ 'coupon-list': { limit: 60, ttl: 60000 } })
+  async getFirstOrderEligible(@CurrentUser('id') userId: string) {
+    return this.couponsService.getFirstOrderEligibility(userId);
+  }
+
+  /**
    * Authenticated list of available & unavailable coupons with reasons.
    */
   @Get('available')

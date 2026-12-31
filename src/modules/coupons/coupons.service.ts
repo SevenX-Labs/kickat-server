@@ -5,10 +5,12 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../common/services/audit.service';
+import { SiteRefreshService } from '../../common/services/site-refresh.service';
 import {
   allocateCouponDiscountAcrossItems,
   buildCouponLabelText,
@@ -86,6 +88,7 @@ export class CouponsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
+    @Optional() private readonly siteRefresh?: SiteRefreshService,
   ) {}
 
   private serializeCouponForPublic(
@@ -243,6 +246,12 @@ export class CouponsService {
         ...(excludeOrderId ? { orderId: { not: excludeOrderId } } : {}),
       },
     });
+  }
+
+  async getFirstOrderEligibility(userId: string) {
+    const phoneCtx = await this.getUserPhoneContext(this.prisma, userId);
+    const eligible = await this.isFirstOrderEligible(this.prisma, userId, phoneCtx);
+    return { success: true, firstOrderEligible: eligible };
   }
 
   /**
@@ -626,6 +635,14 @@ export class CouponsService {
       return null;
     }
 
+    if (
+      coupon.totalUsageLimit !== null &&
+      coupon.totalUsageLimit !== undefined &&
+      Number(coupon.usedCount || 0) + 1 >= coupon.totalUsageLimit
+    ) {
+      this.siteRefresh?.bannersChanged();
+    }
+
     await tx.couponRedemption.create({
       data: {
         couponId: coupon.id,
@@ -989,6 +1006,7 @@ export class CouponsService {
 
     const created = await this.prisma.coupon.create({ data });
     await this.logAdminAudit(admin, 'COUPON_CREATED', created.id, null, data);
+    this.siteRefresh?.bannersChanged();
     return {
       success: true,
       message: `Coupon ${created.code} created.`,
@@ -1014,6 +1032,7 @@ export class CouponsService {
       data,
     });
     await this.logAdminAudit(admin, 'COUPON_UPDATED', id, existing, data);
+    this.siteRefresh?.bannersChanged();
     return {
       success: true,
       message: `Coupon ${updated.code} updated.`,
@@ -1053,6 +1072,7 @@ export class CouponsService {
       },
     });
     await this.logAdminAudit(admin, 'COUPON_DUPLICATED', created.id, { sourceId: id }, { code: created.code });
+    this.siteRefresh?.bannersChanged();
     return {
       success: true,
       message: `Duplicated as ${created.code} (switched OFF).`,
@@ -1079,6 +1099,7 @@ export class CouponsService {
       { isActive: existing.isActive },
       { isActive: dto.isActive, code: updated.code },
     );
+    this.siteRefresh?.bannersChanged();
     return {
       success: true,
       message: `${updated.code} is now ${dto.isActive ? 'ON' : 'OFF'}.`,
@@ -1102,6 +1123,7 @@ export class CouponsService {
       { isArchived: existing.isArchived, isActive: existing.isActive },
       { isArchived: true, isActive: false, code: updated.code },
     );
+    this.siteRefresh?.bannersChanged();
     return {
       success: true,
       message: `Coupon ${updated.code} archived.`,
@@ -1126,6 +1148,7 @@ export class CouponsService {
 
     await this.prisma.coupon.delete({ where: { id } });
     await this.logAdminAudit(admin, 'COUPON_DELETED', id, existing, { deleted: true });
+    this.siteRefresh?.bannersChanged();
     return { success: true, message: `Coupon ${existing.code} deleted.` };
   }
 

@@ -227,16 +227,33 @@ model Pet {
 }
 
 model Banner {
-  id        String   @id @default(uuid())
-  title     String
-  imageUrl  String
-  linkUrl   String?
-  type      String   @default("HERO")
-  isActive  Boolean  @default(true)
-  order     Int      @default(0)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id             String    @id @default(uuid())
+  title          String
+  internalName   String?
+  bannerKind     String    @default("IMAGE")
+  couponId       String?
+  theme          String    @default("ORANGE")
+  heading        String?
+  subtext        String?
+  buttonText     String?
+  imageUrl       String?
+  mobileImageUrl String?
+  imageAlt       String?
+  textAlign      String    @default("LEFT")
+  textTone       String    @default("LIGHT")
+  imageOnly      Boolean   @default(false)
+  linkUrl        String?
+  type           String    @default("HERO")
+  isActive       Boolean   @default(true)
+  order          Int       @default(0)
+  startsAt       DateTime? @db.Timestamptz(3)
+  endsAt         DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  coupon         Coupon?   @relation(fields: [couponId], references: [id], onDelete: SetNull)
 
+  @@index([isActive, order, startsAt, endsAt], map: "banners_active_order_idx")
+  @@index([couponId], map: "banners_coupon_id_idx")
   @@map("banners")
 }
 
@@ -1205,6 +1222,7 @@ model Coupon {
   updatedAt        DateTime           @updatedAt
   orders           Order[]
   redemptions      CouponRedemption[]
+  banners          Banner[]
 
   @@index([isArchived, isActive, showInList, autoApply], map: "coupons_active_list_idx")
   @@index([startsAt, endsAt], map: "coupons_window_idx")

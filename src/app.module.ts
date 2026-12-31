@@ -48,6 +48,7 @@ import { ReportsModule } from './modules/admin/reports/reports.module';
 import { UploadModule as AdminUploadModule } from './modules/admin/upload/upload.module';
 import { TestimonialsModule as AdminTestimonialsModule } from './modules/admin/testimonials/testimonials.module';
 import { VaultModule as AdminVaultModule } from './modules/admin/vault/vault.module';
+import { AdminBannersModule } from './modules/admin/banners/banners.module';
 
 @Module({
   imports: [
@@ -97,6 +98,7 @@ import { VaultModule as AdminVaultModule } from './modules/admin/vault/vault.mod
     AdminUploadModule,
     AdminTestimonialsModule,
     AdminVaultModule,
+    AdminBannersModule,
   ],
   controllers: [AppController],
   providers: [

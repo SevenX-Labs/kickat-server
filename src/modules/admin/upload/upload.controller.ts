@@ -52,6 +52,7 @@ export class UploadController {
 
     if (raw === 'product' || raw === 'products') return 'products';
     if (raw === 'blog' || raw === 'blogs') return 'blogs';
+    if (raw === 'banner' || raw === 'banners') return 'banners';
     if (raw === 'category' || raw === 'categories') return 'categories';
 
     const referer = req?.headers?.['referer'] || req?.headers?.['referrer'];
@@ -59,6 +60,7 @@ export class UploadController {
       const lower = referer.toLowerCase();
       if (lower.includes('/product')) return 'products';
       if (lower.includes('/blog')) return 'blogs';
+      if (lower.includes('/banner')) return 'banners';
       if (lower.includes('/categor')) return 'categories';
     }
 
@@ -277,6 +279,32 @@ export class UploadController {
       minSizeMb,
       maxSizeMb,
       'blogs',
+    );
+  }
+
+  @Post('banner')
+  @HttpCode(HttpStatus.OK)
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Upload homepage banner image (Optimized to WebP/AVIF, max 4MB)',
+  })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
+  async uploadBannerFile(
+    @UploadedFile() file: MulterFile,
+    @Query('minSizeMb', new ParseIntPipe({ optional: true }))
+    minSizeMb?: number,
+    @Query('maxSizeMb', new ParseIntPipe({ optional: true }))
+    maxSizeMb?: number,
+  ) {
+    return this.uploadService.uploadSingleFile(
+      file,
+      minSizeMb,
+      maxSizeMb,
+      'banners',
     );
   }
 

@@ -18,6 +18,10 @@ import { ProductsBestSellersQueryDto } from './dto/products-best-sellers-query.d
 import { ProductsRecommendedQueryDto } from './dto/products-recommended-query.dto';
 import { BlogsQueryDto } from './dto/blogs-query.dto';
 import { OrderStatusEnum } from '@prisma/client';
+import {
+  isBannerLiveNow,
+  serializePublicBanner,
+} from '../admin/banners/banner-rules.util';
 
 @Injectable()
 export class HomeService {
@@ -61,14 +65,28 @@ export class HomeService {
 
     const cacheKey = CacheKeys.homeFeed(petSpeciesFilter);
     const cached = await this.redis.get<any>(cacheKey);
-    if (cached) return this.toCustomerHomeFeed(cached, isVip);
+    if (cached) {
+      const now = new Date();
+      const liveBanners = Array.isArray(cached?.data?.banners)
+        ? cached.data.banners
+            .filter((b: any) => isBannerLiveNow(b, now))
+            .slice(0, 5)
+            .map((b: any) => serializePublicBanner(b))
+        : [];
+      return this.toCustomerHomeFeed(
+        { ...cached, data: { ...cached.data, banners: liveBanners } },
+        isVip,
+      );
+    }
 
-    const [banners, categories, trendingProducts, bestSellers, testimonials] =
+    const now = new Date();
+    const [rawBanners, categories, trendingProducts, bestSellers, testimonials] =
       await Promise.all([
         this.prisma.banner.findMany({
           where: { isActive: true },
+          include: { coupon: true },
           orderBy: { order: 'asc' },
-          take: 5,
+          take: 10,
         }),
         this.prisma.category.findMany({
           where: { isActive: true, parentId: null },
@@ -98,10 +116,15 @@ export class HomeService {
         }),
       ]);
 
+    const rawLiveBanners = rawBanners
+      .filter((b: any) => isBannerLiveNow(b, now))
+      .slice(0, 5);
+    const publicBanners = rawLiveBanners.map((b: any) => serializePublicBanner(b));
+
     const result = {
       success: true,
       data: {
-        banners,
+        banners: rawLiveBanners,
         categories,
         trendingProducts,
         bestSellers,
@@ -110,7 +133,10 @@ export class HomeService {
     };
 
     await this.redis.set(cacheKey, result, 300);
-    return this.toCustomerHomeFeed(result, isVip);
+    return this.toCustomerHomeFeed(
+      { ...result, data: { ...result.data, banners: publicBanners } },
+      isVip,
+    );
   }
 
   /**
@@ -134,19 +160,44 @@ export class HomeService {
 
   /**
    * GET /home/banners
+   * Re-checks banner and coupon dates + usage limits on every read so cached
+   * or sleeping-server responses never display expired or exhausted banners.
    */
   async getBanners() {
+    const now = new Date();
+    let rawBanners: any[] | null = null;
     const cached = await this.redis.get<any>(CacheKeys.banners());
-    if (cached) return cached;
+    if (cached && Array.isArray(cached.rawBanners)) {
+      rawBanners = cached.rawBanners;
+    } else if (cached && Array.isArray(cached.banners) && cached.banners.length > 0 && !cached.rawBanners) {
+      // Legacy cache entry shape without coupon relations — bypass once.
+      rawBanners = null;
+    }
 
-    const banners = await this.prisma.banner.findMany({
-      where: { isActive: true },
-      orderBy: { order: 'asc' },
-    });
+    if (!rawBanners) {
+      rawBanners = await this.prisma.banner.findMany({
+        where: { isActive: true },
+        include: { coupon: true },
+        orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
+        take: 10,
+      });
+      await this.redis.set(CacheKeys.banners(), { rawBanners }, 300);
+    }
 
-    const result = { success: true, banners };
-    await this.redis.set(CacheKeys.banners(), result, 600);
-    return result;
+    const banners = rawBanners
+      .filter((b: any) => isBannerLiveNow(b, now))
+      .slice(0, 5)
+      .map((b: any) => serializePublicBanner(b));
+
+    const firstCouponBanner = banners.find(
+      (b) => b.bannerKind === 'COUPON' && b.coupon,
+    );
+
+    return {
+      success: true,
+      banners,
+      firstCouponAnnouncement: firstCouponBanner?.coupon?.announcementText ?? null,
+    };
   }
 
   /**
