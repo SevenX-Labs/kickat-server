@@ -777,7 +777,7 @@ describe('Admin OrdersService', () => {
         orderNumber: 'ORD-1001',
         subtotal: 1000,
         gstPercentage: 18,
-        gstAmount: 180,
+        gstAmount: 152.54,
         deliveryFee: 50,
         grandTotal: 1050,
         paymentMethod: PaymentMethodEnum.UPI,
@@ -805,10 +805,10 @@ describe('Admin OrdersService', () => {
       expect(result.success).toBe(true);
       expect(result.data.invoiceNumber).toBe('INV-ORD-1001');
       expect(result.data.summary.subtotal).toBe(1000);
-      expect(result.data.summary.taxBreakdown.totalTax).toBe(180); // 18% of 1000
-      expect(result.data.summary.taxBreakdown.cgst).toBe(90);
-      expect(result.data.summary.taxBreakdown.sgst).toBe(90);
-      expect(result.data.items[0].taxAmount).toBe(180);
+      expect(result.data.summary.taxBreakdown.totalTax).toBe(152.54); // 18% inclusive in 1000 (1000 * 18 / 118)
+      expect(result.data.summary.taxBreakdown.cgst).toBe(76.27);
+      expect(result.data.summary.taxBreakdown.sgst).toBe(76.27);
+      expect(result.data.items[0].taxAmount).toBe(152.54);
     });
   });
 
