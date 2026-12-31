@@ -11,7 +11,13 @@ import {
 import { PrismaService } from '../../../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { ShippingService } from '../shipping/shipping.service';
+import { OrderTrackingEventsService } from '../shipping/order-tracking-events.service';
 import { PaymentsService } from '../../payments/payments.service';
+import {
+  isCancellationBlockingFulfillment,
+  restoreOrderStockOnce,
+} from '../../orders/order-cancellation.util';
+import { executeOrderCancellation } from '../../orders/order-cancellation-flow.util';
 import {
   AdminCancelOrderDto,
   AdminOrderSortEnum,
@@ -37,6 +43,7 @@ export class OrdersService {
     private readonly settingsService: SettingsService,
     @Optional() private readonly shippingService?: ShippingService,
     @Optional() private readonly paymentsService?: PaymentsService,
+    @Optional() private readonly trackingEventsService?: OrderTrackingEventsService,
   ) {}
 
   /**
@@ -169,9 +176,40 @@ export class OrdersService {
       }
     }
 
+    if (query.cancellationFilter === 'in_progress') {
+      where.cancellationState = {
+        in: ['PENDING_COURIER_CANCEL', 'CANCELLATION_STARTED'],
+      };
+    } else if (query.cancellationFilter === 'failed') {
+      where.OR = [
+        { courierCancelStatus: { in: ['FAILED', 'MANUAL_REQUIRED'] } },
+        {
+          AND: [
+            { paymentStatus: PaymentStatusEnum.COMPLETED },
+            { refundAudits: { some: { status: 'FAILED' } } },
+          ],
+        },
+      ];
+    } else if (query.cancellationFilter === 'attention') {
+      where.OR = [
+        {
+          cancellationState: {
+            in: ['PENDING_COURIER_CANCEL', 'CANCELLATION_STARTED'],
+          },
+        },
+        { courierCancelStatus: { in: ['FAILED', 'MANUAL_REQUIRED'] } },
+        {
+          AND: [
+            { paymentStatus: PaymentStatusEnum.COMPLETED },
+            { refundAudits: { some: { status: 'FAILED' } } },
+          ],
+        },
+      ];
+    }
+
     if (query.search && query.search.trim()) {
       const s = query.search.trim();
-      where.OR = [
+      const searchCond = [
         { orderNumber: { contains: s, mode: 'insensitive' } },
         { trackingNumber: { contains: s, mode: 'insensitive' } },
         { user: { name: { contains: s, mode: 'insensitive' } } },
@@ -179,6 +217,12 @@ export class OrdersService {
         { user: { phone: { contains: s, mode: 'insensitive' } } },
         { items: { some: { productName: { contains: s, mode: 'insensitive' } } } },
       ];
+      if (where.OR) {
+        where.AND = [{ OR: where.OR }, { OR: searchCond }];
+        delete where.OR;
+      } else {
+        where.OR = searchCond;
+      }
     }
 
     let orderBy: any = { createdAt: 'desc' };
@@ -209,6 +253,9 @@ export class OrdersService {
       deliveredCount,
       cancelledCount,
       returnedCount,
+      cancellationInProgressCount,
+      cancellationFailedCount,
+      refundFailedCount,
     ] = await Promise.all([
       this.prisma.order.findMany({
         where,
@@ -227,6 +274,11 @@ export class OrdersService {
           },
           returns: {
             select: { id: true, status: true },
+          },
+          refundAudits: {
+            select: { status: true, failureReason: true, failedAt: true },
+            orderBy: { createdAt: 'desc' },
+            take: 3,
           },
         },
       }),
@@ -247,6 +299,22 @@ export class OrdersService {
           orderStatus: { in: [OrderStatusEnum.RETURNED, OrderStatusEnum.RETURN_INITIATED] },
         },
       }),
+      this.prisma.order.count({
+        where: {
+          cancellationState: { in: ['PENDING_COURIER_CANCEL', 'CANCELLATION_STARTED'] },
+        },
+      }),
+      this.prisma.order.count({
+        where: {
+          courierCancelStatus: { in: ['FAILED', 'MANUAL_REQUIRED'] },
+        },
+      }),
+      this.prisma.order.count({
+        where: {
+          paymentStatus: PaymentStatusEnum.COMPLETED,
+          refundAudits: { some: { status: 'FAILED' } },
+        },
+      }),
     ]);
 
     const formattedOrders = orders.map((order) => {
@@ -254,6 +322,10 @@ export class OrdersService {
       const itemsSummary = order.items
         .map((i) => `${i.productName}${i.variantName ? ` (${i.variantName})` : ''} x${i.quantity}`)
         .join(', ');
+      const hasFailedRefund =
+        order.paymentStatus === PaymentStatusEnum.COMPLETED &&
+        Array.isArray((order as any).refundAudits) &&
+        (order as any).refundAudits.some((r: any) => r.status === 'FAILED');
 
       return {
         id: order.id,
@@ -277,6 +349,12 @@ export class OrdersService {
         trackingNumber: order.trackingNumber,
         courierPartner: order.courierPartner,
         estimatedDelivery: order.estimatedDelivery,
+        cancellationState: (order as any).cancellationState ?? null,
+        cancellationRequestedAt: (order as any).cancellationRequestedAt ?? null,
+        courierCancelStatus: (order as any).courierCancelStatus ?? null,
+        courierCancelAttempts: (order as any).courierCancelAttempts ?? 0,
+        courierCancelError: (order as any).courierCancelError ?? null,
+        hasFailedRefund,
         hasReturns: order.returns.length > 0,
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
@@ -307,6 +385,9 @@ export class OrdersService {
           deliveredCount,
           cancelledCount,
           returnedCount,
+          cancellationInProgressCount,
+          cancellationFailedCount,
+          refundFailedCount,
         },
       },
     };
@@ -403,6 +484,18 @@ export class OrdersService {
       heightCm: totalHeightCm > 0 ? totalHeightCm : null,
     };
 
+    const hasFailedRefund =
+      order.paymentStatus === PaymentStatusEnum.COMPLETED &&
+      Array.isArray(order.refundAudits) &&
+      order.refundAudits.some((r: any) => r.status === 'FAILED');
+    const canRetryCancellation =
+      ['PENDING_COURIER_CANCEL', 'CANCELLATION_STARTED'].includes(
+        String((order as any).cancellationState || ''),
+      ) &&
+      ['FAILED', 'MANUAL_REQUIRED', 'PENDING'].includes(
+        String((order as any).courierCancelStatus || ''),
+      );
+
     return {
       success: true,
       data: {
@@ -410,6 +503,9 @@ export class OrdersService {
         items: enrichedItems,
         itemsCount,
         packageDetails,
+        hasFailedRefund,
+        canRetryCancellation,
+        canRetryRefund: hasFailedRefund && order.paymentMethod !== PaymentMethodEnum.COD,
       },
     };
   }
@@ -418,9 +514,39 @@ export class OrdersService {
    * PATCH /api/v1/admin/orders/:id/status
    * Advance or update order lifecycle status
    */
-  async updateOrderStatus(id: string, dto: UpdateOrderStatusDto) {
+  async updateOrderStatus(id: string, dto: UpdateOrderStatusDto, adminId?: string) {
     const order = await this.findOrderByIdOrNumber(id);
     const oldStatus = order.orderStatus;
+
+    // Changing status to CANCELLED by hand MUST follow the exact same cancel flow
+    // (block after DELIVERED, cancel courier first, defer refund/stock on SHIPPED/OFD, etc.).
+    if (dto.status === OrderStatusEnum.CANCELLED) {
+      return this.cancelOrder(
+        id,
+        {
+          reason: dto.notes?.trim() || 'Cancelled by admin (status update)',
+          restockItems: true,
+        },
+        adminId,
+      );
+    }
+
+    // Never allow packing or reverting an order that is cancelled or cancelling.
+    if (
+      isCancellationBlockingFulfillment(order) &&
+      (
+        [
+          OrderStatusEnum.PENDING,
+          OrderStatusEnum.PLACED,
+          OrderStatusEnum.PROCESSING,
+          OrderStatusEnum.PACKED,
+        ] as OrderStatusEnum[]
+      ).includes(dto.status)
+    ) {
+      throw new BadRequestException(
+        'Cannot pack or revert a cancelled order or an order with cancellation in progress.',
+      );
+    }
 
     let targetPaymentStatus: PaymentStatusEnum | undefined = dto.paymentStatus;
     if (
@@ -489,329 +615,130 @@ export class OrdersService {
    */
   async cancelOrder(id: string, dto: AdminCancelOrderDto, adminId?: string) {
     const order = await this.findOrderByIdOrNumber(id);
-    const oldStatus = order.orderStatus;
 
-    if (order.orderStatus === OrderStatusEnum.CANCELLED) {
-      throw new BadRequestException('Order is already cancelled');
-    }
-
-    const updatedOrder = await this.prisma.$transaction(async (tx) => {
-      // 1. Atomically claim the cancellation. A concurrent admin cancel that
-      // already committed makes this match nothing, so restock and the
-      // provider cancel below can never run twice for the same order.
-      const claim = await tx.order.updateMany({
-        where: { id: order.id, orderStatus: { not: OrderStatusEnum.CANCELLED } },
-        data: {
-          orderStatus: OrderStatusEnum.CANCELLED,
-          cancelledAt: new Date(),
-          cancelReason: dto.reason,
-          cancelReasonOther: dto.reasonOther || null,
-        },
-      });
-
-      if (claim.count === 0) {
-        throw new BadRequestException('Order is already cancelled');
-      }
-
-      // 2. Restock items if requested
-      if (dto.restockItems !== false) {
-        for (const item of order.items) {
-          // Restock main product
-          await tx.product.update({
-            where: { id: item.productId },
-            data: { stock: { increment: item.quantity } },
-          });
-
-          // Restock variant if item has variant
-          if (item.variantId) {
-            await tx.productVariant.update({
-              where: { id: item.variantId },
-              data: { stock: { increment: item.quantity } },
-            });
-          }
-        }
-      }
-
-      return tx.order.findUnique({
-        where: { id: order.id },
-        include: {
-          items: true,
-          user: { select: { id: true, name: true, email: true } },
-        },
-      });
-    });
-
-    if (!updatedOrder) {
-      throw new NotFoundException('Order not found');
-    }
-
-    this.notificationsService.notifyOrderStatusChange({
-      orderId: updatedOrder.id,
-      orderNumber: updatedOrder.orderNumber,
-      userId: updatedOrder.userId,
-      oldStatus,
-      newStatus: 'CANCELLED',
-    });
-
-    // ---- Post-cancel side effects -----------------------------------------
-    // Both run only after the DB transaction has committed (so no transaction
-    // is held open across an external HTTP call) and both are independent:
-    // each is awaited in its own guard so one failing never blocks the other
-    // and never rolls back the cancellation.
-
-    // 3. Refund any money that was actually captured. Same placement and
-    // semantics as the customer cancel flow, which refunds before touching
-    // the provider shipment.
-    const refund = await this.refundCancelledOrder(order, dto, adminId);
-
-    // 4. Provider shipment sync.
-    const shipmentCancellation = await this.cancelProviderShipment(
-      order,
-      oldStatus,
+    const result = await executeOrderCancellation(
+      {
+        prisma: this.prisma,
+        logger: this.logger,
+        shippingService: this.shippingService,
+        paymentsService: this.paymentsService,
+        notificationsService: this.notificationsService,
+        trackingEventsService: this.trackingEventsService,
+      },
+      {
+        order,
+        actor: 'ADMIN',
+        adminId,
+        reasonLabel: dto.reason,
+        reasonOther: dto.reasonOther || null,
+        restockItems: dto.restockItems !== false,
+      },
     );
 
+    const refundStatusMap: Record<string, string> = {
+      NOT_REQUIRED: 'NOT_REQUIRED',
+      DEFERRED_UNTIL_RTO: 'DEFERRED_UNTIL_RTO',
+      ALREADY_REFUNDED: 'ALREADY_REFUNDED',
+      INITIATED: 'INITIATED',
+      FAILED: 'FAILED',
+      UNAVAILABLE: 'UNAVAILABLE',
+    };
+
     const warnings: string[] = [];
-    if (shipmentCancellation.attempted && !shipmentCancellation.success) {
+    if (result.shipmentCancellation.attempted && !result.shipmentCancellation.success) {
       warnings.push(
-        'the courier shipment could not be cancelled automatically (cancel it in the provider dashboard manually)',
+        result.shipmentCancellation.outcome === 'MANUAL_REQUIRED'
+          ? 'the courier requires manual recall in their portal'
+          : 'the courier cancellation failed and will be retried safely',
       );
     }
-    if (refund.attempted && !refund.success) {
-      warnings.push(
-        'the refund could not be initiated automatically (process it manually)',
-      );
+    if (result.refund.required && !result.refund.deferredUntilRto && result.refund.status === 'FAILED') {
+      warnings.push('the refund could not be initiated automatically (press Refund to retry)');
     }
 
     return {
-      success: true,
+      success: result.success,
       message:
-        warnings.length > 0
-          ? `Order cancelled and inventory restocked, but ${warnings.join(' and ')}.`
-          : 'Order cancelled successfully and inventory restocked',
-      data: updatedOrder,
-      shipmentCancellation,
-      refund,
+        warnings.length > 0 && !result.pending && !result.cancellationStarted
+          ? `Order cancelled, but ${warnings.join(' and ')}.`
+          : result.message,
+      pending: result.pending ?? false,
+      cancellationStarted: result.cancellationStarted ?? false,
+      cancellationState: result.cancellationState,
+      data: result.data ?? {
+        ...order,
+        orderStatus: result.status,
+        cancellationState: result.cancellationState,
+      },
+      shipmentCancellation: {
+        attempted: result.shipmentCancellation.attempted,
+        success: result.shipmentCancellation.success,
+        outcome: result.shipmentCancellation.outcome,
+        message: result.shipmentCancellation.message,
+      },
+      refund: {
+        attempted: result.refund.required && !result.refund.deferredUntilRto,
+        success:
+          !result.refund.required ||
+          Boolean(result.refund.deferredUntilRto) ||
+          result.refund.initiated ||
+          result.refund.status === 'ALREADY_REFUNDED',
+        deferredUntilRto: Boolean(result.refund.deferredUntilRto),
+        status: refundStatusMap[result.refund.status] || 'FAILED',
+        amount: result.refund.amount,
+        reason: result.refund.message,
+        providerRefundId: result.refund.providerRefundId ?? null,
+      },
     };
   }
 
   /**
-   * Refunds a captured payment after an admin cancellation, reusing
-   * PaymentsService.initiateRefundForOrder() — the exact same gateway path the
-   * customer cancel flow uses — with the admin recorded as the actor.
-   *
-   * Never throws: the order is already CANCELLED and restocked, so a refund
-   * problem must never undo that. The outcome is awaited and returned instead,
-   * so the admin response never claims a refund succeeded when it did not.
-   *
-   * Double-refund protection:
-   *  - Unpaid / COD-without-capture orders (paymentStatus != COMPLETED) are
-   *    skipped outright, and initiateRefundForOrder re-reads the order and
-   *    applies the same check itself, so a payment confirmed concurrently
-   *    cannot slip through.
-   *  - An order that already carries a live refund record (from the admin
-   *    Refund button, a return, or an earlier cancellation) is skipped.
-   *  - A successful initiation moves paymentStatus to REFUND_INITIATED, so a
-   *    later manual refund call cannot stack a second gateway refund on top.
+   * POST /api/v1/admin/orders/:id/retry-cancellation
+   * Safely retries a failed/pending courier cancellation or RTO recall.
    */
-  private async refundCancelledOrder(
-    order: {
-      id: string;
-      orderNumber: string;
-      grandTotal: number;
-      paymentMethod: PaymentMethodEnum;
-      paymentStatus: PaymentStatusEnum;
-    },
-    dto: AdminCancelOrderDto,
-    adminId?: string,
-  ): Promise<{
-    attempted: boolean;
-    success: boolean;
-    status:
-      | 'NOT_REQUIRED'
-      | 'ALREADY_REFUNDED'
-      | 'INITIATED'
-      | 'FAILED'
-      | 'UNAVAILABLE';
-    amount: number | null;
-    reason: string;
-    providerRefundId: string | null;
-  }> {
-    // No money captured -> nothing to reverse (unpaid online order, or a COD
-    // order that was never collected).
-    if (order.paymentStatus !== PaymentStatusEnum.COMPLETED) {
-      return {
-        attempted: false,
-        success: true,
-        status: 'NOT_REQUIRED',
-        amount: null,
-        reason: `No payment captured — no refund required (paymentStatus=${order.paymentStatus})`,
-        providerRefundId: null,
-      };
+  async retryCancellation(id: string, adminId?: string) {
+    const order = await this.findOrderByIdOrNumber(id);
+    if (
+      !['PENDING_COURIER_CANCEL', 'CANCELLATION_STARTED'].includes(
+        String((order as any).cancellationState || ''),
+      )
+    ) {
+      throw new BadRequestException(
+        'This order does not have a cancellation in progress to retry.',
+      );
     }
 
-    // A refund already recorded for this order (manual admin refund, return,
-    // or an earlier cancellation) must never be stacked with another one.
-    const existingRefund = await this.prisma.refundAudit.findFirst({
-      where: {
-        orderId: order.id,
-        status: { in: ['REFUND_INITIATED', 'REFUNDED', 'COD_REFUNDED'] },
+    const result = await executeOrderCancellation(
+      {
+        prisma: this.prisma,
+        logger: this.logger,
+        shippingService: this.shippingService,
+        paymentsService: this.paymentsService,
+        notificationsService: this.notificationsService,
+        trackingEventsService: this.trackingEventsService,
       },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    if (existingRefund) {
-      this.logger.warn(
-        `Skipping automatic refund for cancelled order ${order.orderNumber} (id=${order.id}): a refund is already recorded (auditId=${existingRefund.id}, status=${existingRefund.status}, amount=₹${existingRefund.amount}).`,
-      );
-      return {
-        attempted: false,
-        success: true,
-        status: 'ALREADY_REFUNDED',
-        amount: existingRefund.amount,
-        reason: `A refund is already recorded for this order (status=${existingRefund.status})`,
-        providerRefundId: existingRefund.providerRefundId || null,
-      };
-    }
-
-    if (!this.paymentsService) {
-      this.logger.warn(
-        `PaymentsService unavailable; refund of ₹${order.grandTotal} for cancelled order ${order.orderNumber} (id=${order.id}) must be processed manually.`,
-      );
-      return {
-        attempted: true,
-        success: false,
-        status: 'UNAVAILABLE',
-        amount: order.grandTotal,
-        reason:
-          'Payments service unavailable; the refund must be processed manually',
-        providerRefundId: null,
-      };
-    }
-
-    const reasonText = dto.reasonOther?.trim()
-      ? `${dto.reason} — ${dto.reasonOther.trim()}`
-      : dto.reason;
-
-    try {
-      const result = await this.paymentsService.initiateRefundForOrder({
-        orderId: order.id,
-        reason: reasonText,
-        actorType: 'ADMIN',
+      {
+        order,
+        actor: 'ADMIN',
         adminId,
-      });
+        reasonLabel: order.cancelReason || 'Cancellation requested',
+        reasonCode: order.cancelReasonCode,
+        reasonOther: order.cancelReasonOther,
+        restockItems: (order as any).cancellationRestock !== false,
+        isRetry: true,
+      },
+    );
 
-      if (!result.refundInitiated) {
-        this.logger.error(
-          `Automatic refund NOT initiated for cancelled order ${order.orderNumber} (id=${order.id}, amount=₹${order.grandTotal}): ${result.message}`,
-        );
-        return {
-          attempted: true,
-          success: false,
-          status: 'FAILED',
-          amount: result.amount ?? order.grandTotal,
-          reason: result.message,
-          providerRefundId: result.providerRefundId ?? null,
-        };
-      }
-
-      this.logger.log(
-        `Automatic refund initiated for cancelled order ${order.orderNumber} (id=${order.id}): amount=₹${result.amount ?? order.grandTotal}, refundId=${result.providerRefundId ?? 'n/a'}.`,
-      );
-      return {
-        attempted: true,
-        success: true,
-        status: 'INITIATED',
-        amount: result.amount ?? order.grandTotal,
-        reason: result.message,
-        providerRefundId: result.providerRefundId ?? null,
-      };
-    } catch (refundErr: any) {
-      // initiateRefundForOrder is already non-throwing, but stay defensive: a
-      // refund problem must never undo a successful cancellation.
-      const message = refundErr?.message || String(refundErr);
-      this.logger.error(
-        `Refund initiation threw for cancelled order ${order.orderNumber} (id=${order.id}, amount=₹${order.grandTotal}): ${message}`,
-      );
-      return {
-        attempted: true,
-        success: false,
-        status: 'FAILED',
-        amount: order.grandTotal,
-        reason: `Refund initiation failed: ${message}`,
-        providerRefundId: null,
-      };
-    }
-  }
-
-  /**
-   * Cancels the order's forward shipment with the shipping provider after an
-   * admin cancellation. Never throws — the order is already CANCELLED.
-   */
-  private async cancelProviderShipment(
-    order: {
-      id: string;
-      orderNumber: string;
-      shiprocketOrderId?: string | null;
-      shiprocketShipmentId?: string | null;
-      trackingNumber?: string | null;
-    },
-    previousStatus: OrderStatusEnum,
-  ): Promise<{ attempted: boolean; success: boolean; message: string }> {
-    if (!order.shiprocketOrderId && !order.shiprocketShipmentId) {
-      return {
-        attempted: false,
-        success: true,
-        message: 'No provider shipment to cancel for this order',
-      };
-    }
-
-    // A delivered / returned shipment is already closed at the provider.
-    const closedShipmentStatuses: OrderStatusEnum[] = [
-      OrderStatusEnum.DELIVERED,
-      OrderStatusEnum.RETURNED,
-      OrderStatusEnum.RETURN_INITIATED,
-    ];
-    if (closedShipmentStatuses.includes(previousStatus)) {
-      this.logger.log(
-        `Skipping provider shipment cancellation for order ${order.orderNumber} (id=${order.id}): shipment already closed (status was ${previousStatus}).`,
-      );
-      return {
-        attempted: false,
-        success: true,
-        message: `Shipment already closed at provider (status was ${previousStatus})`,
-      };
-    }
-
-    if (!this.shippingService) {
-      this.logger.warn(
-        `ShippingService unavailable; provider shipment for cancelled order ${order.orderNumber} (id=${order.id}, shipmentId=${order.shiprocketShipmentId}) must be cancelled manually.`,
-      );
-      return {
-        attempted: true,
-        success: false,
-        message: 'Shipping service unavailable; cancel the shipment manually',
-      };
-    }
-
-    try {
-      const res = await this.shippingService.cancelShipmentForOrder(order.id);
-      if (!res.success) {
-        this.logger.warn(
-          `Provider shipment cancellation did not succeed for order ${order.orderNumber} (id=${order.id}, shipmentId=${order.shiprocketShipmentId}, awb=${order.trackingNumber}): ${res.message}`,
-        );
-      }
-      return { attempted: true, success: res.success, message: res.message };
-    } catch (shipErr: any) {
-      const message = shipErr?.message || String(shipErr);
-      this.logger.error(
-        `Provider shipment cancellation failed for order ${order.orderNumber} (id=${order.id}, shipmentId=${order.shiprocketShipmentId}, awb=${order.trackingNumber}): ${message}`,
-      );
-      return {
-        attempted: true,
-        success: false,
-        message: `Provider shipment cancellation failed: ${message}`,
-      };
-    }
+    return {
+      success: result.success,
+      message: result.message,
+      pending: result.pending ?? false,
+      cancellationStarted: result.cancellationStarted ?? false,
+      cancellationState: result.cancellationState,
+      shipmentCancellation: result.shipmentCancellation,
+      refund: result.refund,
+      data: result.data,
+    };
   }
 
   /**
@@ -923,22 +850,18 @@ export class OrdersService {
         });
 
         if (dto.restockItems !== false) {
-          for (const returnItem of returnRecord.items) {
-            const orderItem = returnItem.orderItem;
-            if (!orderItem) continue;
-
-            await tx.product.update({
-              where: { id: orderItem.productId },
-              data: { stock: { increment: orderItem.quantity } },
-            });
-
-            if (orderItem.variantId) {
-              await tx.productVariant.update({
-                where: { id: orderItem.variantId },
-                data: { stock: { increment: orderItem.quantity } },
-              });
-            }
-          }
+          const itemsToRestock = returnRecord.items
+            .map((ri: any) => ri.orderItem)
+            .filter(Boolean)
+            .map((oi: any) => ({
+              productId: oi.productId,
+              variantId: oi.variantId ?? null,
+              quantity: oi.quantity,
+            }));
+          await restoreOrderStockOnce(tx, order.id, itemsToRestock, {
+            now,
+            restock: true,
+          });
         }
 
         if (!isCod) {

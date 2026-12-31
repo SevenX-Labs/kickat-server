@@ -65,6 +65,10 @@ export class AdminOrdersQueryDto {
   search?: string;
 
   @IsOptional()
+  @IsEnum(['in_progress', 'failed', 'attention'])
+  cancellationFilter?: 'in_progress' | 'failed' | 'attention';
+
+  @IsOptional()
   @IsEnum(AdminOrderSortEnum)
   sort?: AdminOrderSortEnum = AdminOrderSortEnum.CREATED_AT_DESC;
 }

@@ -85,8 +85,9 @@ export class OrdersController {
   async updateOrderStatus(
     @Param('id') id: string,
     @Body() dto: UpdateOrderStatusDto,
+    @CurrentUser('id') adminId?: string,
   ) {
-    return this.ordersService.updateOrderStatus(id, dto);
+    return this.ordersService.updateOrderStatus(id, dto, adminId);
   }
 
   /**
@@ -100,6 +101,18 @@ export class OrdersController {
     @CurrentUser('id') adminId: string,
   ) {
     return this.ordersService.cancelOrder(id, dto, adminId);
+  }
+
+  /**
+   * POST /api/v1/admin/orders/:id/retry-cancellation
+   * Safely retry a pending/failed courier cancellation or RTO recall
+   */
+  @Post(':id/retry-cancellation')
+  async retryCancellation(
+    @Param('id') id: string,
+    @CurrentUser('id') adminId: string,
+  ) {
+    return this.ordersService.retryCancellation(id, adminId);
   }
 
   /**
