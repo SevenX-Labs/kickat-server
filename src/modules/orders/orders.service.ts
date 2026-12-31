@@ -2,6 +2,7 @@ import { StockAlertService } from '../notifications/stock-alert.service';
 import { InvoicePdfService } from './invoice-pdf.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SettingsService } from '../admin/settings/settings.service';
+import { KickCoinsService } from '../kickcoins/kickcoins.service';
 import {
   BadRequestException,
   ConflictException,
@@ -94,6 +95,7 @@ export class OrdersService {
     @Optional() private readonly shippingService?: ShippingService,
     @Optional() private readonly trackingSync?: ShipmentTrackingSyncService,
     @Optional() private readonly trackingEventsService?: OrderTrackingEventsService,
+    @Optional() private readonly kickCoinsService?: KickCoinsService,
   ) {}
 
   /**
@@ -515,20 +517,32 @@ export class OrdersService {
       }
     }
 
-    const [returnWindowDays, trackingMap] = await Promise.all([
+    const [returnWindowDays, trackingMap, cardsList] = await Promise.all([
       this.getReturnWindowDays(),
       this.loadTrackingEventsByOrderIds(orders.map((o) => o.id)),
+      this.kickCoinsService
+        ? this.kickCoinsService.getCards(userId).catch(() => [])
+        : Promise.resolve([]),
     ]);
+    const cardByOrderId = new Map<string, any>(
+      (cardsList || []).map((c: any) => [String(c.orderId), c] as const),
+    );
 
     const enrichedOrders = orders.map((ord) => {
       if (ord.items && ord.items.length > 0) {
         ord.items = enrichedItemsByOrderId.get(ord.id) ?? ord.items;
       }
       // Additive: tell the client whether this order can still be cancelled or returned.
-      return this.withReturnMeta(
+      const decorated = this.withReturnMeta(
         this.withCancellationMeta(ord, trackingMap.get(ord.id) ?? []),
         returnWindowDays,
       );
+      return {
+        ...decorated,
+        coinsUsed: (ord as any).coinsUsed ?? 0,
+        coinDiscount: ((ord as any).coinDiscountPaise ?? 0) / 100,
+        scratchCard: cardByOrderId.get(ord.id) ?? null,
+      };
     });
 
     return {
@@ -556,17 +570,29 @@ export class OrdersService {
       }),
       this.getReturnWindowDays(),
     ]);
-    const trackingMap = await this.loadTrackingEventsByOrderIds([order.id]);
+    const [trackingMap, cardsList] = await Promise.all([
+      this.loadTrackingEventsByOrderIds([order.id]),
+      this.kickCoinsService
+        ? this.kickCoinsService.getCards(userId).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const orderCard = (cardsList || []).find((c: any) => c.orderId === order.id) ?? null;
 
     // `cancellable` drives the Cancel Order button on the order detail page;
     // `cancellationReasons` drives the reason dropdown; `returnable` &
     // `returnWindowDays` drive the Return action. All are additive.
+    const decorated = this.withReturnMeta(
+      this.withCancellationMeta(order, trackingMap.get(order.id) ?? []),
+      returnWindowDays,
+    );
     return {
       success: true,
-      order: this.withReturnMeta(
-        this.withCancellationMeta(order, trackingMap.get(order.id) ?? []),
-        returnWindowDays,
-      ),
+      order: {
+        ...decorated,
+        coinsUsed: (order as any).coinsUsed ?? 0,
+        coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
+        scratchCard: orderCard,
+      },
       cancellationReasons: CANCELLATION_REASON_OPTIONS,
       // Additive: true only for an order still awaiting its online payment.
       // The payment retry screen uses it; order history never sees one.
@@ -998,6 +1024,8 @@ export class OrdersService {
       orderNumber: order.orderNumber,
       createdAt: order.createdAt,
       subtotal: order.subtotal,
+      coinsUsed: (order as any).coinsUsed ?? 0,
+      coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
       gstPercentage: order.gstPercentage,
       gstAmount: order.gstAmount,
       deliveryFee: order.deliveryFee,
@@ -1041,6 +1069,8 @@ export class OrdersService {
         items: order.items,
         summary: {
           subtotal: order.subtotal,
+          coinsUsed: (order as any).coinsUsed ?? 0,
+          coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
           gstEnabled: (order.gstPercentage ?? 0) > 0,
           gstNumber: taxSettings.gstNumber || null,
           gstPercentage: order.gstPercentage ?? 0,
@@ -1087,6 +1117,7 @@ export class OrdersService {
         notificationsService: this.notificationsService,
         stockAlertService: this.stockAlertService,
         trackingEventsService: this.trackingEventsService,
+        kickCoinsService: this.kickCoinsService,
       },
       {
         order,
@@ -1209,6 +1240,10 @@ export class OrdersService {
           items: {
             create: dto.items.map((item) => ({
               orderItemId: item.orderItemId,
+              quantity:
+                item.quantity && item.quantity > 0
+                  ? Math.min(item.quantity, Number(itemById.get(item.orderItemId)?.quantity || item.quantity))
+                  : null,
               reason: item.reason,
               reasonOther: item.reasonOther,
               photos: item.photos || [],

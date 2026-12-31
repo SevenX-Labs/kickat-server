@@ -3,12 +3,14 @@ import {
   ArrayMaxSize,
   IsArray,
   IsEnum,
+  IsInt,
   IsOptional,
   IsString,
   IsUrl,
   IsUUID,
   Matches,
   MaxLength,
+  Min,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -24,6 +26,12 @@ export enum ReturnReasonEnum {
 export class ReturnItemDto {
   @IsUUID('4', { message: 'orderItemId must be a valid UUID v4' })
   orderItemId: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'quantity must be an integer' })
+  @Min(1, { message: 'quantity must be at least 1' })
+  quantity?: number;
 
   @Transform(({ value }) =>
     typeof value === 'string' ? value.toLowerCase() : value,

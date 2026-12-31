@@ -140,6 +140,11 @@ model User {
   recentlyViewed    RecentlyViewed[]
   refundAudits      RefundAudit[]
   paymentMethods    UserPaymentMethod[]
+  kickCoinWallet    KickCoinWallet?
+  kickCoinCards     KickCoinScratchCard[]
+  kickCoinLots      KickCoinLot[]
+  kickCoinReservations KickCoinReservation[]
+  kickCoinLedger    KickCoinLedger[]
 
   @@map("users")
 }
@@ -562,6 +567,9 @@ model Order {
   rtoDeliveredAt       DateTime?
   rtoAwb               String?
   rtoReason            String?
+  coinsUsed            Int               @default(0)
+  coinDiscountPaise    Int               @default(0)
+  coinOrderAmountPaise Int?
   createdAt            DateTime          @default(now())
   updatedAt            DateTime          @updatedAt
   user                 User              @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -571,6 +579,10 @@ model Order {
   returns              OrderReturn[]
   refundAudits         RefundAudit[]
   trackingEvents       OrderTrackingEvent[]
+  kickCoinCard         KickCoinScratchCard?
+  kickCoinLots         KickCoinLot[]
+  kickCoinReservations KickCoinReservation[]
+  kickCoinLedger       KickCoinLedger[]
 
   @@index([userId])
   @@index([orderStatus])
@@ -691,6 +703,7 @@ model OrderReturnItem {
   id          String      @id @default(uuid())
   returnId    String
   orderItemId String
+  quantity    Int?
   reason      String
   reasonOther String?
   photos      String[]    @default([])
@@ -1037,4 +1050,123 @@ model UserPaymentMethod {
 
   @@index([userId])
   @@map("user_payment_methods")
+}
+
+model KickCoinWallet {
+  userId             String    @id
+  usableCoinsCache   Int       @default(0)
+  pendingCoinsCache  Int       @default(0)
+  lockedCoinsCache   Int       @default(0)
+  reservedCoinsCache Int       @default(0)
+  antiCheatMaxCoins  Int?
+  antiCheatExpiresAt DateTime?
+  updatedAt          DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("kick_coin_wallets")
+}
+
+model KickCoinScratchCard {
+  id                    String        @id @default(uuid())
+  userId                String
+  orderId               String        @unique
+  orderAmountPaise      Int
+  tierMinCoins          Int
+  tierMaxCoins          Int
+  coinsAmount           Int
+  currentMaxCoins       Int
+  status                String        @default("UNSCRATCHED")
+  cappedBySixMonthLimit Boolean       @default(false)
+  cappedByAntiCheat     Boolean       @default(false)
+  issuedAt              DateTime      @default(now())
+  expiresAt             DateTime
+  scratchedAt           DateTime?
+  revokedAt             DateTime?
+  revokedReason         String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  user   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order  Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  lot    KickCoinLot?
+  ledger KickCoinLedger[]
+
+  @@index([userId, status, expiresAt], map: "kc_cards_user_status_idx")
+  @@index([userId, scratchedAt], map: "kc_cards_user_scratched_idx")
+  @@map("kick_coin_scratch_cards")
+}
+
+model KickCoinLot {
+  id             String                 @id @default(uuid())
+  userId         String
+  orderId        String?
+  scratchCardId  String?                @unique
+  source         String
+  status         String                 @default("PENDING")
+  originalCoins  Int
+  remainingCoins Int
+  deliveredAt    DateTime?
+  usableAt       DateTime?
+  expiresAt      DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  user         User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order        Order?                @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  scratchCard  KickCoinScratchCard?  @relation(fields: [scratchCardId], references: [id], onDelete: SetNull)
+  reservations KickCoinReservation[]
+  ledger       KickCoinLedger[]
+
+  @@index([userId, status, expiresAt], map: "kc_lots_user_fifo_idx")
+  @@index([orderId], map: "kc_lots_order_idx")
+  @@index([status, usableAt], map: "kc_lots_unlock_idx")
+  @@map("kick_coin_lots")
+}
+
+model KickCoinReservation {
+  id                   String    @id @default(uuid())
+  userId               String
+  orderId              String
+  lotId                String
+  coins                Int
+  status               String    @default("RESERVED")
+  previousLotExpiresAt DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  user  User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  lot   KickCoinLot @relation(fields: [lotId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, lotId], map: "kc_res_order_lot_uniq")
+  @@index([userId, status], map: "kc_res_user_status_idx")
+  @@map("kick_coin_reservations")
+}
+
+model KickCoinLedger {
+  id            String   @id @default(uuid())
+  eventKey      String   @unique
+  userId        String
+  orderId       String?
+  scratchCardId String?
+  lotId         String?
+  type          String
+  coinsDelta    Int
+  balanceAfter  Int?
+  note          String?
+  actorType     String   @default("SYSTEM")
+  actorId       String?
+  metadata      Json?
+  createdAt     DateTime @default(now())
+
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order       Order?               @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  scratchCard KickCoinScratchCard? @relation(fields: [scratchCardId], references: [id], onDelete: SetNull)
+  lot         KickCoinLot?         @relation(fields: [lotId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)], map: "kc_ledger_user_created_idx")
+  @@index([type, createdAt(sort: Desc)], map: "kc_ledger_type_created_idx")
+  @@map("kick_coin_ledger")
 }

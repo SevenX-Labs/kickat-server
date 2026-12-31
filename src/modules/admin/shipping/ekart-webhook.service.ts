@@ -14,6 +14,7 @@ import {
 import { PrismaService } from '../../../prisma/prisma.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PaymentsService } from '../../payments/payments.service';
+import { KickCoinsService } from '../../kickcoins/kickcoins.service';
 import * as crypto from 'crypto';
 import { OrderTrackingEventsService } from './order-tracking-events.service';
 import { ParsedTrackingEvent, parseProviderTimestamp } from './tracking-events.util';
@@ -100,6 +101,8 @@ export class EkartWebhookService {
     protected readonly trackingEventsService?: OrderTrackingEventsService,
     @Optional()
     protected readonly paymentsService?: PaymentsService,
+    @Optional()
+    protected readonly kickCoinsService?: KickCoinsService,
   ) {}
 
   verifyHmacSignature(
@@ -706,6 +709,30 @@ export class EkartWebhookService {
       }
     }
 
+    // KickCoins: DELIVERED moves scratched coins to LOCKED and clears anti-cheat cap.
+    if (
+      statusWasClaimed &&
+      updatedOrder.orderStatus === OrderStatusEnum.DELIVERED &&
+      order.orderStatus !== OrderStatusEnum.DELIVERED &&
+      this.kickCoinsService
+    ) {
+      await this.prisma
+        .$transaction((tx) =>
+          this.kickCoinsService!.handleOrderDelivered(tx, {
+            orderId: updatedOrder.id,
+            userId: updatedOrder.userId,
+            deliveredAt: updatedOrder.deliveryDate
+              ? new Date(updatedOrder.deliveryDate)
+              : new Date(),
+          }),
+        )
+        .catch((kcErr: any) =>
+          this.logger.warn(
+            `KickCoins handleOrderDelivered failed for ${updatedOrder.orderNumber}: ${kcErr?.message}`,
+          ),
+        );
+    }
+
     // Ekart CANCELLED webhook side-effects: restore stock once + refund once.
     if (
       statusWasClaimed &&
@@ -771,6 +798,14 @@ export class EkartWebhookService {
         if (items.length > 0 && order.cancellationRestock !== false) {
           await this.prisma.$transaction(async (tx) => {
             await restoreOrderStockOnce(tx, order.id, items, { restock: true });
+            if (this.kickCoinsService) {
+              await this.kickCoinsService.handleOrderCancelledOrRto(tx, {
+                orderId: order.id,
+                userId: order.userId,
+                reason: order.cancelReason || 'Cancelled by courier',
+                isCustomerCancelled: order.cancellationActor === 'CUSTOMER',
+              });
+            }
           });
         }
       }
@@ -845,6 +880,16 @@ export class EkartWebhookService {
         const shouldRestock =
           fullOrder.cancellationRestock !== false &&
           isStockDeductedForOrder(fullOrder);
+
+        if (this.kickCoinsService) {
+          await this.kickCoinsService.handleOrderCancelledOrRto(tx, {
+            orderId: order.id,
+            userId: fullOrder.userId,
+            reason: fullOrder.rtoReason || 'Parcel returned to origin (RTO)',
+            isCustomerCancelled: fullOrder.cancellationActor === 'CUSTOMER',
+            now,
+          });
+        }
 
         if (!shouldRestock) {
           return { rtoClaimed: true, restored: false, events: [] };

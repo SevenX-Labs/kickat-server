@@ -20,6 +20,8 @@ import { ConfigService } from '@nestjs/config';
 import { PaymentsService } from '../payments/payments.service';
 import { PaymentMethodType } from '../payments/dto/create-payment-order.dto';
 import { ShippingService } from '../admin/shipping/shipping.service'; import { Optional } from '@nestjs/common';
+import { KickCoinsService } from '../kickcoins/kickcoins.service';
+import { rupeesToPaise } from '../kickcoins/kickcoins-rules.util';
 import { ValidateAddressDto } from './dto/validate-address.dto';
 import {
   CheckoutPaymentMethodEnum,
@@ -45,6 +47,7 @@ export class CheckoutService {
     @Optional() private readonly shippingService?: ShippingService,
     @Optional() private readonly paymentsService?: PaymentsService,
     @Optional() private readonly configService?: ConfigService,
+    @Optional() private readonly kickCoinsService?: KickCoinsService,
   ) {}
 
   /**
@@ -202,6 +205,12 @@ export class CheckoutService {
       const originalPrice = variant ? variant.price : product.price;
       const subtotal = unitPrice * qty;
       const fees = await this.computeFees(subtotal);
+      const kickcoins = this.kickCoinsService
+        ? await this.kickCoinsService.getCheckoutQuote(userId, {
+            orderAmountPaise: rupeesToPaise(subtotal),
+            grandTotalBeforeCoinsPaise: rupeesToPaise(fees.grandTotal),
+          })
+        : null;
 
       const addresses = await this.prisma.address.findMany({
         where: { userId },
@@ -232,6 +241,7 @@ export class CheckoutService {
           itemCount: qty,
           ...fees,
         },
+        ...(kickcoins ? { kickcoins } : {}),
         addresses,
         paymentMethods: ["UPI", "CARD", "WALLET", "NETBANKING", "COD"],
         stockReservation: {
@@ -271,6 +281,12 @@ export class CheckoutService {
     }
 
     const fees = await this.computeFees(subtotal);
+    const kickcoins = this.kickCoinsService
+      ? await this.kickCoinsService.getCheckoutQuote(userId, {
+          orderAmountPaise: rupeesToPaise(subtotal),
+          grandTotalBeforeCoinsPaise: rupeesToPaise(fees.grandTotal),
+        })
+      : null;
 
     // Trigger/Upsert 10-minute stock reservation
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
@@ -287,6 +303,7 @@ export class CheckoutService {
         itemCount: cartItems.reduce((acc, i) => acc + i.quantity, 0),
         ...fees,
       },
+      ...(kickcoins ? { kickcoins } : {}),
       addresses,
       paymentMethods: ['UPI', 'CARD', 'WALLET', 'NETBANKING', 'COD'],
       stockReservation: {
@@ -804,7 +821,26 @@ export class CheckoutService {
 
     const deliveryFee = fees.deliveryFee;
     const codFee = fees.codFee;
-    const grandTotal = fees.grandTotal;
+    const grandTotalBeforeCoins = fees.grandTotal;
+    const orderAmountPaise = rupeesToPaise(subtotal);
+    const grandTotalBeforeCoinsPaise = rupeesToPaise(grandTotalBeforeCoins);
+
+    // Preview KickCoins discount only for COD min/max & expectedTotal checks.
+    // The authoritative atomic reservation happens inside the DB transaction below.
+    let previewCoinDiscountPaise = 0;
+    if (dto.useKickCoins && this.kickCoinsService && !dto.hasActiveCoupon) {
+      const quote = await this.kickCoinsService.getCheckoutQuote(userId, {
+        orderAmountPaise,
+        grandTotalBeforeCoinsPaise,
+        hasActiveCoupon: dto.hasActiveCoupon,
+      });
+      if (quote.eligible) {
+        previewCoinDiscountPaise = quote.discountPaise;
+      }
+    }
+    const grandTotal = roundCurrency(
+      Math.max(1, grandTotalBeforeCoins - previewCoinDiscountPaise / 100),
+    );
 
     if (!isOnlinePayment) {
       // 0 is treated as "no limit".
@@ -842,6 +878,7 @@ export class CheckoutService {
     try {
       // Execute atomic stock deduction, order creation, cart clearing, and reservation fulfillment in one transaction
       const stockChangeEvents: Array<{ productId: string; variantId?: string | null; previousStock: number; newStock: number; productName?: string; variantName?: string | null }> = [];
+      let issuedScratchCard: any = null;
       const order = await this.prisma.$transaction(async (tx) => {
         // 1. Stock.
         //
@@ -948,7 +985,8 @@ export class CheckoutService {
           }
         }
 
-        // 2. Create the order
+        // 2. Create the order (coins reserved atomically right after row creation
+        //    so two concurrent checkouts can never spend the same coins).
         const createdOrder = await tx.order.create({
           data: {
             orderNumber,
@@ -965,7 +1003,8 @@ export class CheckoutService {
             gstAmount: fees.gstAmount,
             extraFeeName: fees.extraFeeName,
             extraFeeAmount: fees.extraFeeAmount,
-            grandTotal,
+            grandTotal: grandTotalBeforeCoins,
+            coinOrderAmountPaise: orderAmountPaise,
             idempotencyKey,
             deliveryInstructions: dto.deliveryInstructions,
             items: {
@@ -973,6 +1012,45 @@ export class CheckoutService {
             },
           },
         });
+
+        // 2b. Reserve/commit KickCoins atomically using wallet row lock + FIFO lots
+        if (dto.useKickCoins && this.kickCoinsService && !dto.hasActiveCoupon) {
+          const reserved = await this.kickCoinsService.reserveCoinsForOrder(tx, {
+            userId,
+            orderId: createdOrder.id,
+            orderAmountPaise,
+            grandTotalBeforeCoinsPaise,
+            hasActiveCoupon: dto.hasActiveCoupon,
+            commitImmediately: !isOnlinePayment,
+          });
+          if (reserved.coinsUsed > 0) {
+            const finalGrandTotal = roundCurrency(
+              Math.max(1, grandTotalBeforeCoins - reserved.discountPaise / 100),
+            );
+            await tx.order.update({
+              where: { id: createdOrder.id },
+              data: {
+                coinsUsed: reserved.coinsUsed,
+                coinDiscountPaise: reserved.discountPaise,
+                grandTotal: finalGrandTotal,
+              },
+            });
+            createdOrder.coinsUsed = reserved.coinsUsed;
+            createdOrder.coinDiscountPaise = reserved.discountPaise;
+            createdOrder.grandTotal = finalGrandTotal;
+          }
+        }
+
+        // 2c. COD orders issue their scratch card immediately at placement.
+        //     Online orders wait until PaymentsService.promoteOrderAfterPayment().
+        if (!isOnlinePayment && this.kickCoinsService) {
+          issuedScratchCard = await this.kickCoinsService.issueScratchCardForOrder(tx, {
+            orderId: createdOrder.id,
+            userId,
+            orderAmountPaise,
+            orderCreatedAt: createdOrder.createdAt,
+          });
+        }
 
         // 3. Clear user cart — only for COD. For an online payment the cart is
         // kept until the payment is confirmed, so a cancelled/abandoned
@@ -1042,6 +1120,9 @@ export class CheckoutService {
         orderNumber: order.orderNumber,
         status: order.orderStatus,
         grandTotal: order.grandTotal,
+        coinsUsed: order.coinsUsed ?? 0,
+        coinDiscount: (order.coinDiscountPaise ?? 0) / 100,
+        ...(issuedScratchCard ? { scratchCard: issuedScratchCard } : {}),
       };
     } catch (error: any) {
       if (

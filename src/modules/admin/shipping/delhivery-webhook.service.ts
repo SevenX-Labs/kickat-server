@@ -189,6 +189,14 @@ export class DelhiveryWebhookService extends EkartWebhookService {
         });
         await restoreOrderStockOnce(tx, order.id, items, { restock: true });
       }
+      if (this.kickCoinsService) {
+        await this.kickCoinsService.handleOrderCancelledOrRto(tx, {
+          orderId: order.id,
+          userId: order.userId,
+          reason: order.cancelReason || 'Shipment cancelled by seller',
+          isCustomerCancelled: order.cancellationActor === 'CUSTOMER',
+        });
+      }
       return true;
     });
 

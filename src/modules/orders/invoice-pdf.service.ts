@@ -12,6 +12,8 @@ export interface InvoicePdfData {
   paymentStatus: string;
   subtotal: number;
   discountTotal?: number | null;
+  coinsUsed?: number | null;
+  coinDiscount?: number | null;
   gstAmount?: number | null;
   gstPercentage?: number | null;
   cgstTotal?: number | null;
@@ -469,6 +471,15 @@ export class InvoicePdfService {
         // Discount
         if (orderData.discountTotal && orderData.discountTotal > 0) {
           addSummaryRow("Discount:", `- Rs. ${Number(orderData.discountTotal).toFixed(2)}`, true, true);
+        }
+
+        // KickCoins Discount
+        if (orderData.coinDiscount && Number(orderData.coinDiscount) > 0) {
+          const coinsLabel =
+            orderData.coinsUsed && orderData.coinsUsed > 0
+              ? `KickCoins (${orderData.coinsUsed}):`
+              : "KickCoins Discount:";
+          addSummaryRow(coinsLabel, `- Rs. ${Number(orderData.coinDiscount).toFixed(2)}`, true, true);
         }
 
         // GST Breakdown

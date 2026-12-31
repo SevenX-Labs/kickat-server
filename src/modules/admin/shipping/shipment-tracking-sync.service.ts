@@ -7,6 +7,7 @@ import { ShippingService } from './shipping.service';
 import { EkartWebhookService } from './ekart-webhook.service';
 import { DelhiveryWebhookService } from './delhivery-webhook.service';
 import { OrderTrackingEventsService } from './order-tracking-events.service';
+import { KickCoinsService } from '../../kickcoins/kickcoins.service';
 import {
   parseProviderScan,
   ParsedTrackingEvent,
@@ -66,6 +67,8 @@ export class ShipmentTrackingSyncService {
     private readonly notificationsService: NotificationsService,
     @Optional()
     private readonly delhiveryWebhook?: DelhiveryWebhookService,
+    @Optional()
+    private readonly kickCoinsService?: KickCoinsService,
   ) {}
 
   private static readonly REFRESH_INTERVAL_MS = 2 * 60 * 1000;
@@ -332,6 +335,22 @@ export class ShipmentTrackingSyncService {
         where: { orderId: order.id, status: PaymentStatusEnum.PENDING },
         data: { status: PaymentStatusEnum.COMPLETED },
       });
+    }
+
+    if (target === OrderStatusEnum.DELIVERED && this.kickCoinsService) {
+      await this.prisma
+        .$transaction((tx) =>
+          this.kickCoinsService!.handleOrderDelivered(tx, {
+            orderId: order.id,
+            userId: order.userId,
+            deliveredAt: new Date(),
+          }),
+        )
+        .catch((kcErr: any) =>
+          this.logger.warn(
+            `KickCoins handleOrderDelivered (poll) failed for ${order.orderNumber}: ${kcErr?.message}`,
+          ),
+        );
     }
 
     this.logger.log(

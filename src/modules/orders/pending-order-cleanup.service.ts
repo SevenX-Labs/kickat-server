@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { OrderStatusEnum, PaymentStatusEnum } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { KickCoinsService } from '../kickcoins/kickcoins.service';
 
 /**
  * Issue 2 cleanup job.
@@ -26,7 +27,10 @@ export class PendingOrderCleanupService {
   private static readonly PAYMENT_WINDOW_MS = 30 * 60 * 1000;
   private static readonly BATCH_LIMIT = 100;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly kickCoinsService?: KickCoinsService,
+  ) {}
 
   @Cron(CronExpression.EVERY_5_MINUTES)
   async handleAbandonedPendingOrders() {
@@ -109,6 +113,28 @@ export class PendingOrderCleanupService {
         });
 
         if (cancelled.count > 0) {
+          if (this.kickCoinsService) {
+            await this.prisma
+              .$transaction(async (tx) => {
+                const fullOrder = await tx.order.findUnique({
+                  where: { id: order.id },
+                  select: { userId: true },
+                });
+                if (fullOrder?.userId) {
+                  await this.kickCoinsService!.handleOrderCancelledOrRto(tx, {
+                    orderId: order.id,
+                    userId: fullOrder.userId,
+                    reason: 'Payment timeout',
+                    isCustomerCancelled: false,
+                  });
+                }
+              })
+              .catch((kcErr: any) =>
+                this.logger.warn(
+                  `Failed to release reserved KickCoins for timed-out order ${order.orderNumber}: ${kcErr?.message}`,
+                ),
+              );
+          }
           cancelledCount++;
         }
       } catch (err: any) {

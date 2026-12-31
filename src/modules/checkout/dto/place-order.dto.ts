@@ -94,4 +94,12 @@ export class PlaceOrderDto {
   @IsOptional()
   @IsBoolean({ message: "applyExtraFee must be a boolean" })
   applyExtraFee?: boolean;
+
+  @IsOptional()
+  @IsBoolean({ message: "useKickCoins must be a boolean" })
+  useKickCoins?: boolean;
+
+  @IsOptional()
+  @IsBoolean({ message: "hasActiveCoupon must be a boolean" })
+  hasActiveCoupon?: boolean;
 }

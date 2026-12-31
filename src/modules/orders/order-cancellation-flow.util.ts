@@ -33,6 +33,7 @@ export interface CancellationDeps {
   notificationsService?: any;
   stockAlertService?: any;
   trackingEventsService?: any;
+  kickCoinsService?: any;
 }
 
 export interface ExecuteCancellationParams {
@@ -333,6 +334,16 @@ async function finalizeInstantCancellation(
           restock: true,
         })
       : { restored: false, events: [] };
+
+    if (deps.kickCoinsService) {
+      await deps.kickCoinsService.handleOrderCancelledOrRto(tx, {
+        orderId: order.id,
+        userId: order.userId,
+        reason: params.reasonLabel,
+        isCustomerCancelled: params.actor === 'CUSTOMER',
+        now,
+      });
+    }
 
     const updatedOrder =
       typeof tx.order.findUnique === 'function'

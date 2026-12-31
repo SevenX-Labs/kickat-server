@@ -14,6 +14,8 @@ import { CacheKeys } from '../../common/redis/cache-keys';
 import { isCancellationBlockingFulfillment } from '../orders/order-cancellation.util';
 import { hidePrivateData } from '../../common/utils/private-data.util';
 import { ShippingService } from '../admin/shipping/shipping.service';
+import { KickCoinsService } from '../kickcoins/kickcoins.service';
+import { rupeesToPaise } from '../kickcoins/kickcoins-rules.util';
 import { RazorpayService } from './razorpay.service';
 import {
   CreatePaymentOrderDto,
@@ -68,6 +70,7 @@ export class PaymentsService {
     private readonly razorpayService: RazorpayService,
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly shippingService?: ShippingService,
+    @Optional() private readonly kickCoinsService?: KickCoinsService,
   ) {}
 
   /**
@@ -210,6 +213,19 @@ export class PaymentsService {
         where: { userId: order.userId, isFulfilled: false },
         data: { isFulfilled: true },
       });
+
+      // KickCoins: commit reserved coins & issue scratch card strictly AFTER payment confirms.
+      if (this.kickCoinsService) {
+        await this.kickCoinsService.commitReservedCoinsForOrder(tx, orderId, order.userId);
+        const orderAmountPaise =
+          (order as any).coinOrderAmountPaise ?? rupeesToPaise(order.subtotal);
+        await this.kickCoinsService.issueScratchCardForOrder(tx, {
+          orderId,
+          userId: order.userId,
+          orderAmountPaise,
+          orderCreatedAt: order.createdAt,
+        });
+      }
     });
 
     const unfinished =
@@ -1680,6 +1696,19 @@ export class PaymentsService {
                   expiresAt: new Date(Date.now() - 1000),
                 },
               });
+
+              // Release any KickCoins reserved for this unpaid order (once)
+              if (this.kickCoinsService) {
+                await this.kickCoinsService.returnUsedCoinsForOrder(
+                  tx,
+                  payment.orderId,
+                  payment.userId,
+                  {
+                    reason: 'Payment failed',
+                    eventSuffix: 'payment_failed',
+                  },
+                );
+              }
             });
 
             this.notificationsService.notifyPaymentFailed({

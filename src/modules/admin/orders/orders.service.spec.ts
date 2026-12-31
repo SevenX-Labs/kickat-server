@@ -906,6 +906,7 @@ describe('Admin OrdersService', () => {
       });
       expect(mockPaymentsService.initiateRefundForOrder).toHaveBeenCalledWith({
         orderId: 'ord-1',
+        amount: 1500,
         reason: 'QC Passed — return refund. All items in good condition',
         actorType: 'ADMIN',
         adminId: 'admin-1',

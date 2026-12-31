@@ -18,6 +18,8 @@ import {
   restoreOrderStockOnce,
 } from '../../orders/order-cancellation.util';
 import { executeOrderCancellation } from '../../orders/order-cancellation-flow.util';
+import { KickCoinsService } from '../../kickcoins/kickcoins.service';
+import { coinsToPaise, rupeesToPaise } from '../../kickcoins/kickcoins-rules.util';
 import {
   AdminCancelOrderDto,
   AdminOrderSortEnum,
@@ -44,6 +46,7 @@ export class OrdersService {
     @Optional() private readonly shippingService?: ShippingService,
     @Optional() private readonly paymentsService?: PaymentsService,
     @Optional() private readonly trackingEventsService?: OrderTrackingEventsService,
+    @Optional() private readonly kickCoinsService?: KickCoinsService,
   ) {}
 
   /**
@@ -646,6 +649,7 @@ export class OrdersService {
         paymentsService: this.paymentsService,
         notificationsService: this.notificationsService,
         trackingEventsService: this.trackingEventsService,
+        kickCoinsService: this.kickCoinsService,
       },
       {
         order,
@@ -738,6 +742,7 @@ export class OrdersService {
         paymentsService: this.paymentsService,
         notificationsService: this.notificationsService,
         trackingEventsService: this.trackingEventsService,
+        kickCoinsService: this.kickCoinsService,
       },
       {
         order,
@@ -855,6 +860,51 @@ export class OrdersService {
     if (dto.qcStatus === "PASSED") {
       const isCod = (order.paymentMethod as string) === "COD";
 
+      // Compute exact returned items value & whether this is a full or partial return.
+      const orderItemsById = new Map<string, any>((order.items || []).map((oi: any) => [oi.id, oi]));
+      let returnedItemsAmountPaise = 0;
+      let returnedUnits = 0;
+      const totalOrderUnits = (order.items || []).reduce((acc: number, oi: any) => acc + Number(oi.quantity || 0), 0);
+
+      for (const ri of returnRecord.items || []) {
+        const oi = ri.orderItem || orderItemsById.get(ri.orderItemId);
+        if (!oi) continue;
+        const maxQty = Number(oi.quantity || 0);
+        const retQty = ri.quantity && ri.quantity > 0 ? Math.min(ri.quantity, maxQty) : maxQty;
+        returnedUnits += retQty;
+        const unitPaise = Math.round(Number(oi.price || 0) * 100);
+        returnedItemsAmountPaise += unitPaise * retQty;
+      }
+
+      const orderAmountPaise =
+        (order as any).coinOrderAmountPaise ?? rupeesToPaise(order.subtotal || 0);
+      const isFullReturn =
+        totalOrderUnits === 0 ||
+        returnedUnits >= totalOrderUnits ||
+        returnedItemsAmountPaise >= orderAmountPaise;
+      const remainingOrderAmountPaise = Math.max(0, orderAmountPaise - returnedItemsAmountPaise);
+
+      // Refund only the money ACTUALLY PAID for the returned items (pro-rata after coins).
+      const coinsUsedTotal = Number((order as any).coinsUsed || 0);
+      const coinDiscountPaise = Number((order as any).coinDiscountPaise || coinsToPaise(coinsUsedTotal));
+      let refundAmountRupees = Number(order.grandTotal || 0);
+      if (!isFullReturn && orderAmountPaise > 0) {
+        const grossPaidBeforeCoinsPaise = Math.max(0, rupeesToPaise(order.grandTotal || 0) + coinDiscountPaise);
+        const sharePaidPaise = Math.round(
+          (grossPaidBeforeCoinsPaise * returnedItemsAmountPaise) / orderAmountPaise,
+        );
+        const shareCoinDiscountPaise = Math.round(
+          (coinDiscountPaise * returnedItemsAmountPaise) / orderAmountPaise,
+        );
+        refundAmountRupees = Math.max(
+          0,
+          Math.min(
+            Number(order.grandTotal || 0),
+            Math.round(sharePaidPaise - shareCoinDiscountPaise) / 100,
+          ),
+        );
+      }
+
       const updated = await this.prisma.$transaction(async (tx) => {
         // Leave OrderReturn in REFUND_INITIATED for online payments until the
         // gateway refund settles; do NOT mark paymentStatus = REFUNDED before
@@ -868,29 +918,51 @@ export class OrdersService {
             qcNotes: dto.qcNotes || null,
             qcCompletedAt: now,
             status: newStatus,
+            refundAmount: refundAmountRupees,
           },
         });
 
         if (dto.restockItems !== false) {
           const itemsToRestock = returnRecord.items
-            .map((ri: any) => ri.orderItem)
-            .filter(Boolean)
-            .map((oi: any) => ({
-              productId: oi.productId,
-              variantId: oi.variantId ?? null,
-              quantity: oi.quantity,
-            }));
+            .map((ri: any) => {
+              const oi = ri.orderItem;
+              if (!oi) return null;
+              const qty = ri.quantity && ri.quantity > 0 ? Math.min(ri.quantity, oi.quantity) : oi.quantity;
+              return {
+                productId: oi.productId,
+                variantId: oi.variantId ?? null,
+                quantity: qty,
+              };
+            })
+            .filter(Boolean) as Array<{ productId: string; variantId: string | null; quantity: number }>;
           await restoreOrderStockOnce(tx, order.id, itemsToRestock, {
             now,
             restock: true,
           });
         }
 
+        if (this.kickCoinsService) {
+          await this.kickCoinsService.handleReturnSettled(tx, {
+            orderId: order.id,
+            returnId,
+            userId: order.userId,
+            coinsUsedTotal,
+            orderAmountPaise,
+            returnedItemsAmountPaise,
+            remainingOrderAmountPaise,
+            isFullReturn,
+            now,
+          });
+        }
+
         if (!isCod) {
           await tx.order.updateMany({
-            where: { id: order.id, orderStatus: { not: OrderStatusEnum.RETURNED } },
+            where: {
+              id: order.id,
+              orderStatus: { not: isFullReturn ? OrderStatusEnum.RETURNED : OrderStatusEnum.DELIVERED },
+            },
             data: {
-              orderStatus: OrderStatusEnum.RETURNED,
+              orderStatus: isFullReturn ? OrderStatusEnum.RETURNED : OrderStatusEnum.DELIVERED,
             },
           });
         }
@@ -899,11 +971,12 @@ export class OrdersService {
       });
 
       let onlineRefundInitiated = false;
-      if (!isCod && this.paymentsService) {
+      if (!isCod && this.paymentsService && refundAmountRupees > 0) {
         try {
           const refundRes = await this.paymentsService.initiateRefundForOrder({
             orderId: order.id,
-            reason: `QC Passed — return refund. ${dto.qcNotes || ""}`.trim(),
+            amount: refundAmountRupees,
+            reason: `QC Passed — ${isFullReturn ? 'return' : 'partial return'} refund. ${dto.qcNotes || ""}`.trim(),
             actorType: "ADMIN",
             adminId,
           });
@@ -1263,6 +1336,8 @@ export class OrdersService {
       orderNumber: order.orderNumber,
       createdAt: order.createdAt,
       subtotal: order.subtotal,
+      coinsUsed: (order as any).coinsUsed ?? 0,
+      coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
       gstPercentage: order.gstPercentage,
       gstAmount: order.gstAmount,
       deliveryFee: order.deliveryFee,
@@ -1329,6 +1404,8 @@ export class OrdersService {
         items: invoiceItems,
         summary: {
           subtotal: order.subtotal,
+          coinsUsed: (order as any).coinsUsed ?? 0,
+          coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
           taxBreakdown: {
             cgst,
             sgst,
