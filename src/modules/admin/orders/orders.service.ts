@@ -256,6 +256,7 @@ export class OrdersService {
       cancellationInProgressCount,
       cancellationFailedCount,
       refundFailedCount,
+      cancellationAttentionCount,
     ] = await Promise.all([
       this.prisma.order.findMany({
         where,
@@ -313,6 +314,26 @@ export class OrdersService {
         where: {
           paymentStatus: PaymentStatusEnum.COMPLETED,
           refundAudits: { some: { status: 'FAILED' } },
+        },
+      }),
+      // Distinct orders needing attention: counts each order once even when it
+      // matches more than one of the conditions below (mirrors the 'attention' filter).
+      this.prisma.order.count({
+        where: {
+          OR: [
+            {
+              cancellationState: {
+                in: ['PENDING_COURIER_CANCEL', 'CANCELLATION_STARTED'],
+              },
+            },
+            { courierCancelStatus: { in: ['FAILED', 'MANUAL_REQUIRED'] } },
+            {
+              AND: [
+                { paymentStatus: PaymentStatusEnum.COMPLETED },
+                { refundAudits: { some: { status: 'FAILED' } } },
+              ],
+            },
+          ],
         },
       }),
     ]);
@@ -388,6 +409,7 @@ export class OrdersService {
           cancellationInProgressCount,
           cancellationFailedCount,
           refundFailedCount,
+          cancellationAttentionCount,
         },
       },
     };
