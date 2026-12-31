@@ -91,9 +91,10 @@ describe('Banner rules', () => {
     expect(isCouponLiveForBanner(baseCoupon({ totalUsageLimit: 10, usedCount: 10 }), now)).toBe(false);
   });
 
-  it('generates automatic coupon copy for PERCENT and FIXED and hides auto-apply line when off', () => {
+  it('generates automatic coupon copy for PERCENT and FIXED with ₹ and hides auto-apply line when off', () => {
     const pct = buildCouponOfferCopy(baseCoupon());
-    expect(pct.fullSentence).toBe('Get 10% OFF your first order, up to Rs 50');
+    expect(pct.fullSentence).toBe('Get 10% OFF your first order, up to ₹50');
+    expect(pct.announcementText).toBe('Get 10% OFF your first order, up to ₹50 • Use KICKAT10');
     expect(pct.autoApplyText).toBe('Applied automatically at checkout');
 
     const fixed = buildCouponOfferCopy(
@@ -107,21 +108,21 @@ describe('Banner rules', () => {
         autoApply: false,
       }),
     );
-    expect(fixed.fullSentence).toBe('Get Rs 50 OFF, on orders over Rs 499');
+    expect(fixed.fullSentence).toBe('Get ₹50 OFF, on orders over ₹499');
     expect(fixed.autoApplyText).toBeNull();
   });
 
-  it('treats single imageUrl banners as live on desktop and mobile', () => {
-    const singleImg = baseBanner({
+  it('tracks desktop and mobile imageUrl separately on IMAGE banners', () => {
+    const imgBanner = baseBanner({
       bannerKind: 'IMAGE',
       couponId: null,
       coupon: null,
-      imageUrl: 'https://cdn.kickat.in/banners/hero.webp',
-      mobileImageUrl: null,
+      imageUrl: 'https://cdn.kickat.in/banners/desktop-3x1.webp',
+      mobileImageUrl: 'https://cdn.kickat.in/banners/mobile-4x3.webp',
     });
-    expect(isBannerLiveNow(singleImg, now)).toBe(true);
-    expect(serializePublicBanner(singleImg).imageUrl).toBe('https://cdn.kickat.in/banners/hero.webp');
-    expect(serializePublicBanner(singleImg).mobileImageUrl).toBeNull();
+    expect(isBannerLiveNow(imgBanner, now)).toBe(true);
+    expect(serializePublicBanner(imgBanner).imageUrl).toBe('https://cdn.kickat.in/banners/desktop-3x1.webp');
+    expect(serializePublicBanner(imgBanner).mobileImageUrl).toBe('https://cdn.kickat.in/banners/mobile-4x3.webp');
   });
 
   it('serializes unsafe links back to /shop and strips private fields', () => {

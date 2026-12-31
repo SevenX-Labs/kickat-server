@@ -95,17 +95,17 @@ export function buildCouponOfferCopy(coupon: any): {
   const pctText = Number.isInteger(val) ? String(val) : val.toFixed(1);
   const discountText = isPercent
     ? `${pctText}% OFF`
-    : `Rs ${formatRupeesCompact(rupeesToPaise(val))} OFF`;
+    : `₹${formatRupeesCompact(rupeesToPaise(val))} OFF`;
 
   const audienceText =
     coupon.audience === 'FIRST_ORDER' ? 'your first order' : null;
 
   const conditions: string[] = [];
   if (isPercent && coupon.maxDiscountPaise !== null && coupon.maxDiscountPaise !== undefined) {
-    conditions.push(`up to Rs ${formatRupeesCompact(coupon.maxDiscountPaise)}`);
+    conditions.push(`up to ₹${formatRupeesCompact(coupon.maxDiscountPaise)}`);
   }
   if (coupon.minOrderPaise && Number(coupon.minOrderPaise) > 0) {
-    conditions.push(`on orders over Rs ${formatRupeesCompact(coupon.minOrderPaise)}`);
+    conditions.push(`on orders over ₹${formatRupeesCompact(coupon.minOrderPaise)}`);
   }
 
   const autoApplyText = coupon.autoApply
