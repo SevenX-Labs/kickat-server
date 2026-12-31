@@ -95,9 +95,13 @@ export class PendingOrderCleanupService {
             paymentStatus: {
               in: [PaymentStatusEnum.PENDING, PaymentStatusEnum.FAILED],
             },
+            cancellationState: null,
           },
           data: {
             orderStatus: OrderStatusEnum.CANCELLED,
+            cancellationState: 'CANCELLED',
+            cancellationActor: 'SYSTEM',
+            courierCancelStatus: 'NOT_REQUIRED',
             cancelReason: 'Payment timeout',
             cancelReasonCode: 'PAYMENT_TIMEOUT',
             cancelledAt: new Date(),

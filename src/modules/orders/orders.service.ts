@@ -39,6 +39,13 @@ import {
   getTrackingPlaceholderMessage,
   serializeTrackingEvents,
 } from '../admin/shipping/tracking-events.util';
+import {
+  evaluateCustomerCancellation,
+  CustomerCancellationEvaluation,
+  TrackingEventLike,
+} from './order-cancellation.util';
+import { executeOrderCancellation } from './order-cancellation-flow.util';
+import { OrderTrackingEventsService } from '../admin/shipping/order-tracking-events.service';
 
 const UUID_V4_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -47,19 +54,14 @@ const UUID_V4_REGEX =
  * Order lifecycle (enforced server-side):
  *
  *   PENDING (unpaid) -> PLACED (paid/COD) -> PROCESSING
- *     -> PACKED -> SHIPPED (AWB assigned) -> OUT_FOR_DELIVERY -> DELIVERED
- *   Terminal: CANCELLED, RETURN_INITIATED, RETURNED
+ *     -> PACKED -> SHIPPED (collected by courier) -> OUT_FOR_DELIVERY -> DELIVERED
+ *   Terminal: CANCELLED, RTO_DELIVERED, RETURN_INITIATED, RETURNED
  *
- * Cancellation is a PRE-SHIPMENT action only. These are the only states from
- * which a customer may cancel, and additionally the order must not yet carry a
- * courier AWB / provider shipment id.
+ * Customers can cancel until OUT_FOR_DELIVERY:
+ *   - PENDING/PLACED/PROCESSING/PACKED (not collected): cancel courier first, then cancel/restock/refund.
+ *   - SHIPPED (collected, not out for delivery): start cancellation (recall/RTO); refund & restock on RTO_DELIVERED.
+ *   - OUT_FOR_DELIVERY / DELIVERED / RTO / RETURNED / CANCELLED: no cancel button.
  */
-const CANCELLABLE_STATUSES: OrderStatusEnum[] = [
-  OrderStatusEnum.PENDING,
-  OrderStatusEnum.PLACED,
-  OrderStatusEnum.PROCESSING,
-];
-
 /**
  * Preset reasons surfaced to the client so the cancellation dropdown is driven
  * by the backend instead of being hardcoded in the frontend.
@@ -91,67 +93,45 @@ export class OrdersService {
     @Optional() private readonly paymentsService?: PaymentsService,
     @Optional() private readonly shippingService?: ShippingService,
     @Optional() private readonly trackingSync?: ShipmentTrackingSyncService,
+    @Optional() private readonly trackingEventsService?: OrderTrackingEventsService,
   ) {}
 
   /**
    * SINGLE SOURCE OF TRUTH for whether an order may be cancelled.
-   *
-   * Returns true only when ALL of the following hold:
-   *  - orderStatus is PENDING | PLACED | PROCESSING (pre-shipment)
-   *  - no courier AWB has been assigned (trackingNumber empty)
-   *  - no provider shipment exists (shiprocketShipmentId empty)
-   *
-   * Used both to gate the cancel endpoint and to compute the `cancellable`
-   * flag the order detail page reads to show/hide the Cancel Order button.
+   * Uses orderStatus, cancellationState, and real courier scan events —
+   * never blocks solely because a trackingNumber / AWB exists.
    */
-  isCancellable(order: {
-    orderStatus: OrderStatusEnum;
-    trackingNumber?: string | null;
-    shiprocketShipmentId?: string | null;
-  }): boolean {
-    if (!CANCELLABLE_STATUSES.includes(order.orderStatus)) {
-      return false;
-    }
-    if (order.trackingNumber && order.trackingNumber.trim().length > 0) {
-      return false;
-    }
-    return true;
+  isCancellable(
+    order: {
+      orderStatus: OrderStatusEnum;
+      paymentMethod?: string | null;
+      paymentStatus?: string | null;
+      grandTotal?: number | null;
+      trackingNumber?: string | null;
+      shiprocketShipmentId?: string | null;
+      cancellationState?: string | null;
+    },
+    events: TrackingEventLike[] = [],
+  ): boolean {
+    return evaluateCustomerCancellation(order, events).cancellable;
   }
 
   /**
    * Explains, in customer-facing language, why an order cannot be cancelled.
-   * Returned alongside `cancellable: false` so the UI can show a reason.
    */
-  private getCancellationBlockedReason(order: {
-    orderStatus: OrderStatusEnum;
-    trackingNumber?: string | null;
-    shiprocketShipmentId?: string | null;
-  }): string | null {
-    if (this.isCancellable(order)) return null;
-
-    if (order.orderStatus === OrderStatusEnum.CANCELLED) {
-      return 'This order has already been cancelled.';
-    }
-    if (
-      order.orderStatus === OrderStatusEnum.RETURNED ||
-      order.orderStatus === OrderStatusEnum.RETURN_INITIATED
-    ) {
-      return 'This order is in the returns process and cannot be cancelled.';
-    }
-    if (order.orderStatus === OrderStatusEnum.DELIVERED) {
-      return 'This order has been delivered. You can request a return instead.';
-    }
-    if (
-      order.orderStatus === OrderStatusEnum.SHIPPED ||
-      order.orderStatus === OrderStatusEnum.OUT_FOR_DELIVERY
-    ) {
-      return 'This order is already on its way and can no longer be cancelled.';
-    }
-    if (order.orderStatus === OrderStatusEnum.PACKED) {
-      return 'This order is already packed for dispatch and can no longer be cancelled.';
-    }
-    // Pre-shipment status but an AWB/shipment already exists.
-    return 'This order has already been handed to the courier and can no longer be cancelled. Please contact support for assistance.';
+  private getCancellationBlockedReason(
+    order: {
+      orderStatus: OrderStatusEnum;
+      paymentMethod?: string | null;
+      paymentStatus?: string | null;
+      grandTotal?: number | null;
+      trackingNumber?: string | null;
+      shiprocketShipmentId?: string | null;
+      cancellationState?: string | null;
+    },
+    events: TrackingEventLike[] = [],
+  ): string | null {
+    return evaluateCustomerCancellation(order, events).cancellationBlockedReason;
   }
 
   /**
@@ -161,17 +141,44 @@ export class OrdersService {
   private withCancellationMeta<
     T extends {
       orderStatus: OrderStatusEnum;
+      paymentMethod?: string | null;
+      paymentStatus?: string | null;
+      grandTotal?: number | null;
       trackingNumber?: string | null;
       shiprocketShipmentId?: string | null;
+      cancellationState?: string | null;
     },
   >(
     order: T,
-  ): T & { cancellable: boolean; cancellationBlockedReason: string | null } {
+    events: TrackingEventLike[] = [],
+  ): T & CustomerCancellationEvaluation {
     return {
       ...order,
-      cancellable: this.isCancellable(order),
-      cancellationBlockedReason: this.getCancellationBlockedReason(order),
+      ...evaluateCustomerCancellation(order, events),
     };
+  }
+
+  private async loadTrackingEventsByOrderIds(
+    orderIds: string[],
+  ): Promise<Map<string, TrackingEventLike[]>> {
+    const map = new Map<string, TrackingEventLike[]>();
+    if (
+      orderIds.length === 0 ||
+      typeof this.prisma?.orderTrackingEvent?.findMany !== 'function'
+    ) {
+      return map;
+    }
+    const rows = await this.prisma.orderTrackingEvent.findMany({
+      where: { orderId: { in: orderIds } },
+      orderBy: [{ eventAt: 'asc' }, { createdAt: 'asc' }],
+      select: { orderId: true, rawStatus: true, stage: true, description: true },
+    });
+    for (const row of rows || []) {
+      const bucket = map.get(row.orderId);
+      if (bucket) bucket.push(row);
+      else map.set(row.orderId, [row]);
+    }
+    return map;
   }
 
   /**
@@ -508,14 +515,20 @@ export class OrdersService {
       }
     }
 
-    const returnWindowDays = await this.getReturnWindowDays();
+    const [returnWindowDays, trackingMap] = await Promise.all([
+      this.getReturnWindowDays(),
+      this.loadTrackingEventsByOrderIds(orders.map((o) => o.id)),
+    ]);
 
     const enrichedOrders = orders.map((ord) => {
       if (ord.items && ord.items.length > 0) {
         ord.items = enrichedItemsByOrderId.get(ord.id) ?? ord.items;
       }
       // Additive: tell the client whether this order can still be cancelled or returned.
-      return this.withReturnMeta(this.withCancellationMeta(ord), returnWindowDays);
+      return this.withReturnMeta(
+        this.withCancellationMeta(ord, trackingMap.get(ord.id) ?? []),
+        returnWindowDays,
+      );
     });
 
     return {
@@ -543,13 +556,17 @@ export class OrdersService {
       }),
       this.getReturnWindowDays(),
     ]);
+    const trackingMap = await this.loadTrackingEventsByOrderIds([order.id]);
 
     // `cancellable` drives the Cancel Order button on the order detail page;
     // `cancellationReasons` drives the reason dropdown; `returnable` &
     // `returnWindowDays` drive the Return action. All are additive.
     return {
       success: true,
-      order: this.withReturnMeta(this.withCancellationMeta(order), returnWindowDays),
+      order: this.withReturnMeta(
+        this.withCancellationMeta(order, trackingMap.get(order.id) ?? []),
+        returnWindowDays,
+      ),
       cancellationReasons: CANCELLATION_REASON_OPTIONS,
       // Additive: true only for an order still awaiting its online payment.
       // The payment retry screen uses it; order history never sees one.
@@ -760,6 +777,7 @@ export class OrdersService {
 
     const timeline = buildTrackingTimeline(order, storedEvents);
     const events = serializeTrackingEvents(storedEvents);
+    const cancellationMeta = evaluateCustomerCancellation(order, storedEvents);
 
     let currentLocation: string | null = getLatestEventLocation(storedEvents);
     if (isCancelled) {
@@ -789,8 +807,12 @@ export class OrdersService {
       currentStatus: order.orderStatus,
       isRTO,
       isCancelled,
-      cancellable: this.isCancellable(order),
-      cancellationBlockedReason: this.getCancellationBlockedReason(order),
+      paymentMethod: order.paymentMethod,
+      paymentStatus: order.paymentStatus,
+      grandTotal: order.grandTotal,
+      cancellationState: order.cancellationState ?? null,
+      courierCancelStatus: order.courierCancelStatus ?? null,
+      ...cancellationMeta,
       cancellationReasons: CANCELLATION_REASON_OPTIONS,
       origin: 'KickAt Warehouse',
       destination: order.address
@@ -1042,36 +1064,7 @@ export class OrdersService {
    */
   async cancelOrder(userId: string, id: string, dto: CancelOrderDto) {
     const order = await this.findOrderAndVerifyOwnership(userId, id);
-    const oldStatus = order.orderStatus;
 
-    const nonCancellableStatuses: OrderStatusEnum[] = [
-      OrderStatusEnum.PACKED,
-      OrderStatusEnum.SHIPPED,
-      OrderStatusEnum.OUT_FOR_DELIVERY,
-      OrderStatusEnum.DELIVERED,
-      OrderStatusEnum.CANCELLED,
-      OrderStatusEnum.RETURNED,
-      OrderStatusEnum.RETURN_INITIATED,
-    ];
-
-    // GUARD 1 — status must still be pre-shipment. Message now reflects the
-    // order's ACTUAL state instead of always claiming it was already shipped.
-    if (nonCancellableStatuses.includes(order.orderStatus)) {
-      throw new ConflictException(
-        this.getCancellationBlockedReason(order) ??
-          'This order can no longer be cancelled.',
-      );
-    }
-
-    // GUARD 2 — even in a pre-shipment status, once the courier has an AWB assigned,
-    // the parcel is in motion. Never allow cancel.
-    if (order.trackingNumber && order.trackingNumber.trim().length > 0) {
-      throw new ConflictException(
-        'Order has already been handed to the courier and can no longer be cancelled. Please contact support for assistance.',
-      );
-    }
-
-    // GUARD 3 — a reason is mandatory, and "other" must carry a note.
     if (!dto.reason) {
       throw new BadRequestException('A cancellation reason is required');
     }
@@ -1084,189 +1077,41 @@ export class OrdersService {
 
     const reasonLabel = CANCEL_REASON_LABELS[dto.reason] ?? dto.reason;
 
-    const restoredEvents: Array<{
-      productId: string;
-      variantId?: string | null;
-      previousStock: number;
-      newStock: number;
-    }> = [];
-
-    const updatedOrder = await this.prisma.$transaction(async (tx) => {
-      // Atomic re-check: the status must still be cancellable AND no AWB /
-      // shipment may have appeared between the guard above and this write
-      // (the auto-shipment job can assign one concurrently).
-      const updateRes = await tx.order.updateMany({
-        where: {
-          id: order.id,
-          userId,
-          orderStatus: { notIn: nonCancellableStatuses },
-          OR: [{ trackingNumber: null }, { trackingNumber: '' }],
-        },
-        data: {
-          orderStatus: OrderStatusEnum.CANCELLED,
-          // Human-readable label kept in the existing cancelReason field for
-          // backward compatibility; machine code stored separately.
-          cancelReason: reasonLabel,
-          cancelReasonCode: dto.reason,
-          cancelReasonOther: reasonNote,
-          cancelledAt: new Date(),
-        },
-      });
-
-      if (updateRes.count === 0) {
-        throw new ConflictException(
-          'This order can no longer be cancelled — it has just been handed to the courier or its status changed. Please refresh and try again.',
-        );
-      }
-
-      // Atomically restore deducted stock for all order items
-      for (const item of order.items) {
-        if (item.variantId) {
-          const curVariant = await tx.productVariant.findUnique({
-            where: { id: item.variantId },
-            select: { stock: true },
-          });
-          const pStock = curVariant ? curVariant.stock : 0;
-          await tx.productVariant.update({
-            where: { id: item.variantId },
-            data: { stock: { increment: item.quantity } },
-          });
-          restoredEvents.push({
-            productId: item.productId,
-            variantId: item.variantId,
-            previousStock: pStock,
-            newStock: pStock + item.quantity,
-          });
-        } else {
-          const curProduct = await tx.product.findUnique({
-            where: { id: item.productId },
-            select: { stock: true },
-          });
-          const pStock = curProduct ? curProduct.stock : 0;
-          await tx.product.update({
-            where: { id: item.productId },
-            data: { stock: { increment: item.quantity } },
-          });
-          restoredEvents.push({
-            productId: item.productId,
-            previousStock: pStock,
-            newStock: pStock + item.quantity,
-          });
-        }
-      }
-
-      return {
-        id: order.id,
-        orderStatus: OrderStatusEnum.CANCELLED,
-      };
-    });
-
-    for (const evt of restoredEvents) {
-      this.stockAlertService.evaluateStockChange(evt).catch(() => {});
-    }
-
-    this.notificationsService.notifyOrderStatusChange({
-      orderId: order.id,
-      orderNumber: order.orderNumber,
-      userId: order.userId,
-      oldStatus,
-      newStatus: 'CANCELLED',
-    });
-
-    // ---- Post-cancel side effects -----------------------------------------
-    // Both are best-effort: the order is already CANCELLED and the customer's
-    // request has succeeded. Neither failure may propagate.
-
-    // 1. Refund any money that was actually captured.
-    let refund: {
-      required: boolean;
-      initiated: boolean;
-      message: string;
-      amount?: number;
-      providerRefundId?: string | null;
-    } = {
-      required: false,
-      initiated: false,
-      message: 'No payment captured — no refund required',
-    };
-
-    if (order.paymentStatus === PaymentStatusEnum.COMPLETED) {
-      refund.required = true;
-
-      if (this.paymentsService) {
-        try {
-          const result = await this.paymentsService.initiateRefundForOrder({
-            orderId: order.id,
-            reason: reasonNote ? `${reasonLabel} — ${reasonNote}` : reasonLabel,
-            actorType: 'CUSTOMER',
-          });
-          refund = {
-            required: true,
-            initiated: result.refundInitiated,
-            message: result.message,
-            amount: result.amount,
-            providerRefundId: result.providerRefundId ?? null,
-          };
-        } catch (refundErr: any) {
-          // initiateRefundForOrder is already non-throwing, but stay defensive:
-          // a refund problem must never undo a successful cancellation.
-          this.logger.error(
-            `Refund initiation threw for cancelled order ${order.orderNumber}: ${refundErr?.message || refundErr}`,
-          );
-          refund = {
-            required: true,
-            initiated: false,
-            message:
-              'Order cancelled, but the refund could not be initiated automatically. Our team will process it shortly.',
-          };
-        }
-      } else {
-        this.logger.warn(
-          `PaymentsService unavailable; refund for cancelled order ${order.orderNumber} must be processed manually.`,
-        );
-        refund = {
-          required: true,
-          initiated: false,
-          message:
-            'Order cancelled. Refund will be processed manually by our team.',
-        };
-      }
-    }
-
-    // 2. Cancel the provider shipment if one somehow exists (fire-and-forget).
-    if (
-      this.shippingService &&
-      (order.shiprocketOrderId || order.shiprocketShipmentId)
-    ) {
-      void this.shippingService
-        .cancelShipmentForOrder(order.id)
-        .then((res) => {
-          if (!res.success) {
-            this.logger.warn(
-              `Provider shipment cancellation did not succeed for order ${order.orderNumber}: ${res.message}`,
-            );
-          }
-        })
-        .catch((shipErr: any) => {
-          this.logger.warn(
-            `Provider shipment cancellation failed for order ${order.orderNumber}: ${shipErr?.message || shipErr}`,
-          );
-        });
-    }
-
-    // Invalidate tracking cache after cancellation
-    await Promise.resolve(this.redis?.del?.(CacheKeys.orderTracking(order.id))).catch(() => {});
+    const result = await executeOrderCancellation(
+      {
+        prisma: this.prisma,
+        logger: this.logger,
+        redis: this.redis,
+        shippingService: this.shippingService,
+        paymentsService: this.paymentsService,
+        notificationsService: this.notificationsService,
+        stockAlertService: this.stockAlertService,
+        trackingEventsService: this.trackingEventsService,
+      },
+      {
+        order,
+        actor: 'CUSTOMER',
+        userId,
+        reasonLabel,
+        reasonCode: dto.reason,
+        reasonOther: reasonNote,
+        restockItems: true,
+      },
+    );
 
     return {
-      success: true,
-      message: 'Order cancelled successfully',
-      orderId: updatedOrder.id,
-      status: updatedOrder.orderStatus,
-      // Additive cancellation detail for the client.
-      cancelReason: reasonLabel,
-      cancelReasonCode: dto.reason,
-      cancelReasonOther: reasonNote,
-      refund,
+      success: result.success,
+      message: result.message,
+      orderId: result.orderId,
+      status: result.status,
+      cancellationState: result.cancellationState,
+      pending: result.pending ?? false,
+      cancellationStarted: result.cancellationStarted ?? false,
+      closedDelivered: result.closedDelivered ?? false,
+      cancelReason: result.cancelReason,
+      cancelReasonCode: result.cancelReasonCode,
+      cancelReasonOther: result.cancelReasonOther,
+      refund: result.refund,
     };
   }
 
