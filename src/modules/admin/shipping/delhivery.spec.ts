@@ -344,6 +344,10 @@ describe('DelhiveryWebhookService', () => {
         findFirst: jest.fn().mockResolvedValue(order),
         findUnique: jest.fn().mockResolvedValue(order),
         update: jest.fn(({ data }) => Promise.resolve({ ...order, ...data })),
+        updateMany: jest.fn(({ data }) => {
+          prisma.order.update({ data });
+          return Promise.resolve({ count: 1 });
+        }),
       },
       orderReturn: {
         findFirst: jest.fn().mockResolvedValue(orderReturn && { ...orderReturn, order }),
@@ -536,7 +540,7 @@ describe('DelhiveryWebhookService', () => {
       OrderStatusEnum.OUT_FOR_DELIVERY,
     );
     const latest = payload('In Transit', 'RT');
-    prisma.order.updateMany = jest.fn();
+    prisma.order.updateMany = jest.fn().mockResolvedValue({ count: 1 });
     const provider = {
       getShipmentTrackingByAwb: jest.fn().mockResolvedValue({
         awb: '123',
@@ -557,7 +561,7 @@ describe('DelhiveryWebhookService', () => {
     await sync.refreshIfStale('o1');
     await sync.refreshIfStale('o1'); // throttled
     expect(provider.getShipmentTrackingByAwb).toHaveBeenCalledTimes(1);
-    expect(prisma.order.update.mock.calls[0][0].data.orderStatus).toBe(
+    expect(prisma.order.updateMany.mock.calls[0][0].data.orderStatus).toBe(
       OrderStatusEnum.RTO_IN_TRANSIT,
     );
   });

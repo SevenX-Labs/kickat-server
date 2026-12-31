@@ -77,7 +77,7 @@ describe('Admin OrdersController', () => {
     const result = await controller.updateOrderStatus('ord-1', dto);
 
     expect(result).toBe(expected);
-    expect(mockOrdersService.updateOrderStatus).toHaveBeenCalledWith('ord-1', dto);
+    expect(mockOrdersService.updateOrderStatus).toHaveBeenCalledWith('ord-1', dto, undefined);
   });
 
   it('cancelOrder should delegate to service with authenticated adminId', async () => {

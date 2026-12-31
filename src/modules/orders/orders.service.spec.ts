@@ -311,10 +311,10 @@ describe('OrdersService', () => {
       expect(res.status).toBe(OrderStatusEnum.CANCELLED);
     });
 
-    it('should throw ConflictException if order is already PACKED, SHIPPED or DELIVERED', async () => {
+    it('should throw ConflictException if order is already OUT_FOR_DELIVERY or DELIVERED, and start cancellation on SHIPPED', async () => {
       prisma.order.findUnique.mockResolvedValue({
         ...mockOrder,
-        orderStatus: OrderStatusEnum.SHIPPED,
+        orderStatus: OrderStatusEnum.OUT_FOR_DELIVERY,
       });
 
       await expect(
@@ -322,6 +322,34 @@ describe('OrdersService', () => {
           reason: CancelReasonEnum.CHANGED_MIND,
         }),
       ).rejects.toThrow(ConflictException);
+
+      prisma.order.findUnique.mockResolvedValue({
+        ...mockOrder,
+        orderStatus: OrderStatusEnum.DELIVERED,
+      });
+
+      await expect(
+        service.cancelOrder(mockUserId, mockOrderId, {
+          reason: CancelReasonEnum.CHANGED_MIND,
+        }),
+      ).rejects.toThrow(ConflictException);
+
+      prisma.order.findUnique.mockResolvedValue({
+        ...mockOrder,
+        orderStatus: OrderStatusEnum.SHIPPED,
+        paymentMethod: 'UPI',
+        paymentStatus: 'COMPLETED',
+        grandTotal: 1049,
+      });
+      prisma.order.updateMany.mockResolvedValue({ count: 1 });
+      const shippedRes = await service.cancelOrder(mockUserId, mockOrderId, {
+        reason: CancelReasonEnum.CHANGED_MIND,
+      });
+      expect(shippedRes.cancellationStarted).toBe(true);
+      expect(shippedRes.cancellationState).toBe('CANCELLATION_STARTED');
+      expect(shippedRes.message).toBe(
+        'Cancellation started. Your refund of ₹1,049 will begin when the parcel returns to us. If the courier still comes, please refuse it.',
+      );
     });
   });
 
@@ -340,7 +368,7 @@ describe('OrdersService', () => {
       expect(res.order.cancellationBlockedReason).toBeNull();
     });
 
-    it('reports cancellable=false once an AWB exists, even in a pre-shipment status', async () => {
+    it('reports cancellable=true even when an AWB exists in a pre-collection status', async () => {
       prisma.order.findUnique.mockResolvedValue({
         ...mockOrder,
         orderStatus: OrderStatusEnum.PROCESSING,
@@ -350,10 +378,9 @@ describe('OrdersService', () => {
 
       const res = await service.getOrderById(mockUserId, mockOrderId);
 
-      expect(res.order.cancellable).toBe(false);
-      expect(res.order.cancellationBlockedReason).toContain(
-        'handed to the courier',
-      );
+      expect(res.order.cancellable).toBe(true);
+      expect(res.order.cancellationStage).toBe('PRE_COLLECTION');
+      expect(res.order.cancellationBlockedReason).toBeNull();
     });
 
     it('reports cancellable=true when a provider shipment draft exists but no AWB assigned', async () => {
@@ -459,11 +486,11 @@ describe('OrdersService', () => {
         }),
       ).rejects.toThrow(ConflictException);
 
-      // The claim is guarded on the courier AWB (tracking number).
+      // The claim is guarded on cancellationState so concurrent cancel attempts cannot double-run.
       const where = prisma.order.updateMany.mock.calls[0][0].where;
       expect(where.OR).toEqual([
-        { trackingNumber: null },
-        { trackingNumber: '' },
+        { cancellationState: null },
+        { cancellationState: 'CLOSED_DELIVERED' },
       ]);
       // Nothing was restocked by the losing caller.
       expect(prisma.product.update).not.toHaveBeenCalled();

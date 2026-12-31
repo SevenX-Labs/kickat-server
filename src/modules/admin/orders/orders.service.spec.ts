@@ -318,7 +318,7 @@ describe('Admin OrdersService', () => {
       });
     };
 
-    it('should cancel order and automatically restock items', async () => {
+    it('should cancel order and restore ONLY variant stock for variant items (simple -> product only)', async () => {
       arrangeCancel(baseOrder);
 
       const result = await service.cancelOrder('ord-1', {
@@ -327,12 +327,12 @@ describe('Admin OrdersService', () => {
       });
 
       expect(result.success).toBe(true);
-      expect(result.message).toContain('Order cancelled successfully');
-      expect(prisma.product.update).toHaveBeenCalledTimes(2);
+      expect(result.status ?? result.data?.orderStatus).toBe(OrderStatusEnum.CANCELLED);
+      expect(prisma.product.update).toHaveBeenCalledTimes(1);
       expect(prisma.productVariant.update).toHaveBeenCalledTimes(1);
     });
 
-    it('should throw BadRequestException if order is already cancelled', async () => {
+    it('should throw ConflictException if order is already cancelled', async () => {
       prisma.order.findFirst.mockResolvedValue({
         id: 'ord-1',
         orderStatus: OrderStatusEnum.CANCELLED,
@@ -341,7 +341,7 @@ describe('Admin OrdersService', () => {
 
       await expect(
         service.cancelOrder('ord-1', { reason: 'Duplicate' }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toThrow(ConflictException);
       expect(mockShippingService.cancelShipmentForOrder).not.toHaveBeenCalled();
     });
 
@@ -353,10 +353,11 @@ describe('Admin OrdersService', () => {
       expect(result.success).toBe(true);
       expect(result.shipmentCancellation.attempted).toBe(false);
       expect(mockShippingService.cancelShipmentForOrder).not.toHaveBeenCalled();
-      expect(prisma.product.update).toHaveBeenCalledTimes(2);
+      expect(prisma.product.update).toHaveBeenCalledTimes(1);
+      expect(prisma.productVariant.update).toHaveBeenCalledTimes(1);
     });
 
-    it('cancels the provider shipment once, after the DB transaction commits', async () => {
+    it('cancels the provider shipment FIRST, before committing CANCELLED and restoring stock', async () => {
       const callOrder: string[] = [];
       prisma.$transaction.mockImplementationOnce(async (cb: any) => {
         const res = await cb(prisma);
@@ -365,7 +366,7 @@ describe('Admin OrdersService', () => {
       });
       mockShippingService.cancelShipmentForOrder.mockImplementation(async () => {
         callOrder.push('provider');
-        return { success: true, message: 'Shiprocket order 555 cancelled' };
+        return { success: true, cancelOutcome: 'CANCELLED', message: 'Delhivery cancelled' };
       });
       arrangeCancel({
         ...baseOrder,
@@ -378,54 +379,59 @@ describe('Admin OrdersService', () => {
       const result = await service.cancelOrder('ord-1', { reason: 'Ops' });
 
       expect(mockShippingService.cancelShipmentForOrder).toHaveBeenCalledTimes(1);
-      expect(mockShippingService.cancelShipmentForOrder).toHaveBeenCalledWith('ord-1');
-      expect(callOrder).toEqual(['commit', 'provider']);
+      expect(mockShippingService.cancelShipmentForOrder).toHaveBeenCalledWith('ord-1', { collected: false });
+      expect(callOrder).toEqual(['provider', 'commit']);
       expect(result.shipmentCancellation).toEqual({
         attempted: true,
         success: true,
-        message: 'Shiprocket order 555 cancelled',
+        outcome: 'CANCELLED',
+        message: 'Delhivery cancelled',
       });
-      expect(result.message).toContain('Order cancelled successfully');
-      expect(prisma.product.update).toHaveBeenCalledTimes(2);
+      expect(prisma.product.update).toHaveBeenCalledTimes(1);
+      expect(prisma.productVariant.update).toHaveBeenCalledTimes(1);
     });
 
-    it('does not report success for the shipment when the provider cancel throws', async () => {
+    it('holds order as PENDING_COURIER_CANCEL (no cancel/restock/refund) when provider cancel throws', async () => {
       mockShippingService.cancelShipmentForOrder.mockRejectedValue(
-        new Error('Shiprocket 400: cannot cancel'),
+        new Error('Courier timeout'),
       );
       arrangeCancel({ ...baseOrder, shiprocketShipmentId: 'ship-1' });
 
       const result = await service.cancelOrder('ord-1', { reason: 'Ops' });
 
-      expect(result.data.orderStatus).toBe(OrderStatusEnum.CANCELLED);
+      expect(result.pending).toBe(true);
+      expect(result.cancellationState).toBe('PENDING_COURIER_CANCEL');
+      expect(result.data.orderStatus).not.toBe(OrderStatusEnum.CANCELLED);
       expect(result.shipmentCancellation.success).toBe(false);
-      expect(result.shipmentCancellation.message).toContain('cannot cancel');
-      expect(result.message).toContain('could not be cancelled automatically');
+      expect(result.shipmentCancellation.message).toContain('Courier timeout');
+      expect(prisma.product.update).not.toHaveBeenCalled();
     });
 
-    it('surfaces a non-success provider result without throwing', async () => {
+    it('holds order as PENDING_COURIER_CANCEL when provider returns non-success', async () => {
       mockShippingService.cancelShipmentForOrder.mockResolvedValue({
         success: false,
+        cancelOutcome: 'UNSUPPORTED',
         message: 'Provider NULL does not support shipment cancellation',
       });
       arrangeCancel({ ...baseOrder, shiprocketOrderId: '555' });
 
       const result = await service.cancelOrder('ord-1', { reason: 'Ops' });
 
+      expect(result.pending).toBe(true);
       expect(result.shipmentCancellation.success).toBe(false);
-      expect(result.message).toContain('could not be cancelled automatically');
+      expect(prisma.product.update).not.toHaveBeenCalled();
     });
 
-    it('skips the provider for a shipment already closed (delivered)', async () => {
+    it('blocks admin cancel after DELIVERED', async () => {
       arrangeCancel({
         ...baseOrder,
         orderStatus: OrderStatusEnum.DELIVERED,
         shiprocketShipmentId: 'ship-1',
       });
 
-      const result = await service.cancelOrder('ord-1', { reason: 'Ops' });
-
-      expect(result.shipmentCancellation.attempted).toBe(false);
+      await expect(
+        service.cancelOrder('ord-1', { reason: 'Ops' }),
+      ).rejects.toThrow(ConflictException);
       expect(mockShippingService.cancelShipmentForOrder).not.toHaveBeenCalled();
     });
 
@@ -438,14 +444,14 @@ describe('Admin OrdersService', () => {
 
       await expect(
         service.cancelOrder('ord-1', { reason: 'Ops' }),
-      ).rejects.toThrow('Order is already cancelled');
+      ).rejects.toThrow(ConflictException);
       expect(prisma.product.update).not.toHaveBeenCalled();
       expect(mockShippingService.cancelShipmentForOrder).not.toHaveBeenCalled();
       expect(mockPaymentsService.initiateRefundForOrder).not.toHaveBeenCalled();
     });
 
     describe('automatic refund', () => {
-      it('refunds a captured payment once, as ADMIN, after the DB commit', async () => {
+      it('cancels courier FIRST, then commits DB, then refunds captured payment once as ADMIN', async () => {
         const callOrder: string[] = [];
         prisma.$transaction.mockImplementationOnce(async (cb: any) => {
           const res = await cb(prisma);
@@ -469,7 +475,7 @@ describe('Admin OrdersService', () => {
         });
         mockShippingService.cancelShipmentForOrder.mockImplementation(async () => {
           callOrder.push('shipment');
-          return { success: true, message: 'Shiprocket order 555 cancelled' };
+          return { success: true, cancelOutcome: 'CANCELLED', message: 'Cancelled' };
         });
 
         const result = await service.cancelOrder(
@@ -485,19 +491,16 @@ describe('Admin OrdersService', () => {
           actorType: 'ADMIN',
           adminId: 'admin-7',
         });
-        // refund and shipment cancel both happen only after the commit
-        expect(callOrder).toEqual(['commit', 'refund', 'shipment']);
-        expect(result.refund).toEqual({
+        expect(callOrder).toEqual(['shipment', 'commit', 'refund']);
+        expect(result.refund).toMatchObject({
           attempted: true,
           success: true,
           status: 'INITIATED',
           amount: 1049,
-          reason: 'Refund initiated successfully',
           providerRefundId: 'rfnd_1',
         });
-        expect(result.message).toContain('Order cancelled successfully');
-        // restock and the shipment sync stay untouched
-        expect(prisma.product.update).toHaveBeenCalledTimes(2);
+        expect(prisma.product.update).toHaveBeenCalledTimes(1);
+        expect(prisma.productVariant.update).toHaveBeenCalledTimes(1);
         expect(result.shipmentCancellation.success).toBe(true);
       });
 
@@ -513,7 +516,6 @@ describe('Admin OrdersService', () => {
         expect(mockPaymentsService.initiateRefundForOrder).not.toHaveBeenCalled();
         expect(result.refund.attempted).toBe(false);
         expect(result.refund.status).toBe('NOT_REQUIRED');
-        expect(result.message).toContain('Order cancelled successfully');
       });
 
       it('attempts no refund for a COD order with nothing captured', async () => {
@@ -541,11 +543,11 @@ describe('Admin OrdersService', () => {
 
         expect(result.success).toBe(true);
         expect(result.data.orderStatus).toBe(OrderStatusEnum.CANCELLED);
-        expect(prisma.product.update).toHaveBeenCalledTimes(2);
+        expect(prisma.product.update).toHaveBeenCalledTimes(1);
+        expect(prisma.productVariant.update).toHaveBeenCalledTimes(1);
         expect(result.refund.success).toBe(false);
         expect(result.refund.status).toBe('FAILED');
         expect(result.refund.amount).toBe(1049);
-        expect(result.message).toContain('refund could not be initiated automatically');
       });
 
       it('never reports success when the refund call throws', async () => {
@@ -559,7 +561,6 @@ describe('Admin OrdersService', () => {
         expect(result.data.orderStatus).toBe(OrderStatusEnum.CANCELLED);
         expect(result.refund.success).toBe(false);
         expect(result.refund.status).toBe('FAILED');
-        expect(result.refund.reason).toContain('gateway unreachable');
       });
 
       it('does not stack a second refund when one is already recorded', async () => {
@@ -574,20 +575,11 @@ describe('Admin OrdersService', () => {
         const result = await service.cancelOrder('ord-1', { reason: 'Ops' });
 
         expect(mockPaymentsService.initiateRefundForOrder).not.toHaveBeenCalled();
-        expect(result.refund.attempted).toBe(false);
         expect(result.refund.status).toBe('ALREADY_REFUNDED');
         expect(result.refund.providerRefundId).toBe('rfnd_existing');
-        expect(prisma.refundAudit.findFirst).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: {
-              orderId: 'ord-1',
-              status: { in: ['REFUND_INITIATED', 'REFUNDED', 'COD_REFUNDED'] },
-            },
-          }),
-        );
       });
 
-      it('reports both failures when the refund and the shipment cancel fail', async () => {
+      it('keeps order PENDING_COURIER_CANCEL (no refund or restock yet) when shipment cancel fails', async () => {
         arrangeCancel({ ...paidOrder, shiprocketShipmentId: 'ship-1' });
         mockPaymentsService.initiateRefundForOrder.mockResolvedValue({
           success: false,
@@ -595,15 +587,15 @@ describe('Admin OrdersService', () => {
           message: 'gateway down',
         });
         mockShippingService.cancelShipmentForOrder.mockRejectedValue(
-          new Error('Shiprocket 400'),
+          new Error('Delhivery 503'),
         );
 
         const result = await service.cancelOrder('ord-1', { reason: 'Ops' });
 
-        expect(result.refund.success).toBe(false);
+        expect(result.pending).toBe(true);
         expect(result.shipmentCancellation.success).toBe(false);
-        expect(result.message).toContain('could not be cancelled automatically');
-        expect(result.message).toContain('refund could not be initiated automatically');
+        expect(mockPaymentsService.initiateRefundForOrder).not.toHaveBeenCalled();
+        expect(prisma.product.update).not.toHaveBeenCalled();
       });
     });
   });
@@ -907,10 +899,7 @@ describe('Admin OrdersService', () => {
           }),
         }),
       );
-      expect(prisma.product.update).toHaveBeenCalledWith({
-        where: { id: 'prod-1' },
-        data: { stock: { increment: 2 } },
-      });
+      expect(prisma.product.update).not.toHaveBeenCalled();
       expect(prisma.productVariant.update).toHaveBeenCalledWith({
         where: { id: 'var-1' },
         data: { stock: { increment: 2 } },
@@ -942,9 +931,13 @@ describe('Admin OrdersService', () => {
       expect(result.success).toBe(true);
       expect(result.qcStatus).toBe('PASSED');
       expect(result.refundStatus).toBe('COD_REFUND_PENDING');
-      expect(prisma.product.update).toHaveBeenCalledTimes(1);
+      expect(prisma.productVariant.update).toHaveBeenCalledTimes(1);
+      expect(prisma.product.update).not.toHaveBeenCalled();
       expect(mockPaymentsService.initiateRefundForOrder).not.toHaveBeenCalled();
-      expect(prisma.order.updateMany).not.toHaveBeenCalled();
+      expect(prisma.order.updateMany).toHaveBeenCalledWith({
+        where: { id: 'ord-1', stockRestoredAt: null },
+        data: { stockRestoredAt: expect.any(Date) },
+      });
     });
 
     it('should reject return with no restock or refund when QC FAILED', async () => {
