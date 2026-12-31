@@ -96,49 +96,52 @@ describe("CartService & Fee Calculation Engine", () => {
     expect(service).toBeDefined();
   });
 
-  describe("calculateFeesHelper GST Precision & Rounding Edge Cases", () => {
-    it("should calculate GST on Selling Price (₹900) instead of MRP (₹1,000) for ONLINE & COD checkouts", () => {
+  describe("calculateFeesHelper Inclusive GST Precision & Rounding Edge Cases", () => {
+    it("should keep GST-inclusive selling price (₹900) without adding GST on top for ONLINE & COD checkouts", () => {
       const delivery = { deliveryFeeEnabled: true, deliveryFee: 50, freeDeliveryThreshold: 1500 };
-      const tax = { gstEnabled: true, gstPercentage: 10 };
+      const tax = { gstEnabled: true, taxInclusive: true, gstPercentage: 18 };
       const paymentSettings = { cod: { enabled: true, extraFee: 90 } };
 
-      // Selling Price = 900 (MRP = 1000)
+      // Inclusive GST inside 900: 900 * 18 / 118 = 137.29
       const onlineFees = calculateFeesHelper(900, delivery, tax, false, "ONLINE", paymentSettings);
       expect(onlineFees.subtotal).toBe(900);
-      expect(onlineFees.gstAmount).toBe(90); // 10% of 900, NOT 1000
+      expect(onlineFees.gstAmount).toBe(137.29);
+      expect(onlineFees.taxInclusive).toBe(true);
       expect(onlineFees.deliveryFee).toBe(50);
       expect(onlineFees.codFee).toBe(0);
-      expect(onlineFees.grandTotal).toBe(1040); // 900 + 90 + 50 + 0
+      expect(onlineFees.grandTotal).toBe(950); // 900 + 50 (GST never added on top)
 
       const codFees = calculateFeesHelper(900, delivery, tax, false, "COD", paymentSettings);
       expect(codFees.subtotal).toBe(900);
-      expect(codFees.gstAmount).toBe(90);
+      expect(codFees.gstAmount).toBe(137.29);
       expect(codFees.deliveryFee).toBe(50);
       expect(codFees.codFee).toBe(90);
-      expect(codFees.grandTotal).toBe(1130); // 900 + 90 + 50 + 90
+      expect(codFees.grandTotal).toBe(1040); // 900 + 50 + 90
     });
 
-    it("should return GST = 0 when GST is disabled in admin settings", () => {
+    it("should still treat prices as 18% GST-inclusive even if gstEnabled is false in old settings", () => {
       const delivery = { deliveryFeeEnabled: true, deliveryFee: 50, freeDeliveryThreshold: 1500 };
-      const taxDisabled = { gstEnabled: false, gstPercentage: 10 };
+      const taxDisabled = { gstEnabled: false, gstPercentage: 0 };
       const fees = calculateFeesHelper(900, delivery, taxDisabled, false, "ONLINE");
 
-      expect(fees.gstAmount).toBe(0);
+      expect(fees.gstPercentage).toBe(18);
+      expect(fees.taxInclusive).toBe(true);
+      expect(fees.gstAmount).toBe(137.29);
       expect(fees.grandTotal).toBe(950); // 900 + 50
     });
 
-    it("should accurately scale GST for multiple quantities (SP=₹900, Qty=2, GST=10% => Subtotal=1800, GST=180)", () => {
+    it("should accurately back-calculate inclusive GST for multiple quantities (₹1800, 18% incl => ₹274.58)", () => {
       const delivery = { deliveryFeeEnabled: true, deliveryFee: 50, freeDeliveryThreshold: 1500 };
-      const tax = { gstEnabled: true, gstPercentage: 10 };
+      const tax = { gstEnabled: true, gstPercentage: 18 };
 
       const fees = calculateFeesHelper(1800, delivery, tax, false, "ONLINE");
       expect(fees.subtotal).toBe(1800);
-      expect(fees.gstAmount).toBe(180);
+      expect(fees.gstAmount).toBe(274.58);
       expect(fees.deliveryFee).toBe(0); // Subtotal 1800 >= 1500 threshold
-      expect(fees.grandTotal).toBe(1980);
+      expect(fees.grandTotal).toBe(1800);
     });
 
-    it("should round GST accurately for subtotal=333.33 and gstPercentage=18", () => {
+    it("should round inclusive GST accurately for subtotal=299 and gstPercentage=18 (₹45.61 included)", () => {
       const delivery = {
         deliveryFeeEnabled: true,
         deliveryFee: 50,
@@ -147,11 +150,11 @@ describe("CartService & Fee Calculation Engine", () => {
       };
       const tax = { gstEnabled: true, gstPercentage: 18 };
 
-      // 333.33 * 18 / 100 = 59.9994 -> rounded to 60.00
-      const fees = calculateFeesHelper(333.33, delivery, tax);
-      expect(fees.gstAmount).toBe(60);
+      // 299 * 18 / 118 = 45.61016... -> 45.61
+      const fees = calculateFeesHelper(299, delivery, tax);
+      expect(fees.gstAmount).toBe(45.61);
       expect(fees.deliveryFee).toBe(50);
-      expect(fees.grandTotal).toBe(443.33); // 333.33 + 50 + 60 = 443.33
+      expect(fees.grandTotal).toBe(349); // 299 + 50 = 349 (no GST added)
     });
 
     it("should apply free delivery when subtotal >= freeDeliveryThreshold", () => {

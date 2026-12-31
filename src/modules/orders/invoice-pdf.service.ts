@@ -405,7 +405,13 @@ export class InvoicePdfService {
             doc.fillColor(textBody).fontSize(7.5).font("Helvetica").text(variant, colX.desc + 5, varY + 2.5);
           }
 
-          const taxable = Number(item.totalPrice) - Number(item.gstAmount || 0);
+          const itemGstPct = Number(item.gstRate ?? orderData.gstPercentage ?? 18) || 18;
+          const itemTotal = Number(item.totalPrice);
+          const itemGst =
+            item.gstAmount != null && Number(item.gstAmount) > 0
+              ? Number(item.gstAmount)
+              : (itemTotal * itemGstPct) / (100 + itemGstPct);
+          const taxable = itemTotal - itemGst;
 
           doc.fillColor(textBody).fontSize(8.5).font("Helvetica");
 
@@ -489,21 +495,24 @@ export class InvoicePdfService {
           addSummaryRow(coinsLabel, `- Rs. ${Number(orderData.coinDiscount).toFixed(2)}`, true, true);
         }
 
-        // GST Breakdown
-        const gstAmount = Number(orderData.gstAmount || 0);
-        const gstPercentage = Number(orderData.gstPercentage || 0);
+        // GST Breakdown (included inside product total)
+        const gstPercentage = Number(orderData.gstPercentage || 18);
+        const gstAmount =
+          Number(orderData.gstAmount || 0) > 0
+            ? Number(orderData.gstAmount)
+            : (Number(orderData.subtotal || 0) * gstPercentage) / (100 + gstPercentage);
         const igstTotal = Number(orderData.igstTotal || 0);
         const cgstTotal = Number(orderData.cgstTotal || 0);
         const sgstTotal = Number(orderData.sgstTotal || 0);
 
         if (igstTotal > 0) {
-          addSummaryRow(`IGST (${gstPercentage}%):`, `Rs. ${igstTotal.toFixed(2)}`);
+          addSummaryRow(`IGST (${gstPercentage}% incl.):`, `Rs. ${igstTotal.toFixed(2)}`);
         } else if (cgstTotal > 0 || sgstTotal > 0 || gstAmount > 0) {
           const cAmount = cgstTotal > 0 ? cgstTotal : gstAmount / 2;
           const sAmount = sgstTotal > 0 ? sgstTotal : gstAmount / 2;
           const halfPercent = gstPercentage > 0 ? (gstPercentage / 2).toFixed(1) : "9.0";
-          addSummaryRow(`CGST (${halfPercent}%):`, `Rs. ${cAmount.toFixed(2)}`);
-          addSummaryRow(`SGST (${halfPercent}%):`, `Rs. ${sAmount.toFixed(2)}`);
+          addSummaryRow(`CGST (${halfPercent}% incl.):`, `Rs. ${cAmount.toFixed(2)}`);
+          addSummaryRow(`SGST (${halfPercent}% incl.):`, `Rs. ${sAmount.toFixed(2)}`);
         }
 
         // Delivery Charges

@@ -64,11 +64,11 @@ export const DEFAULT_PAYMENT_SETTINGS = {
 };
 
 export const DEFAULT_TAX_SETTINGS = {
-  gstEnabled: false,
+  gstEnabled: true,
   gstNumber: null,
-  gstPercentage: 0,
+  gstPercentage: 18,
   gstAppliesToDelivery: false,
-  taxInclusive: false,
+  taxInclusive: true,
 };
 
 export const DEFAULT_DELIVERY_SETTINGS = {
@@ -347,9 +347,16 @@ export class SettingsService {
    */
   async getTaxSettings() {
     const raw = await this.getRawSettingGroup("tax", DEFAULT_TAX_SETTINGS);
+    const gstPct = Number(raw?.gstPercentage ?? 18);
     return {
       success: true,
-      data: raw,
+      data: {
+        ...raw,
+        gstEnabled: true,
+        taxInclusive: true,
+        gstAppliesToDelivery: false,
+        gstPercentage: Number.isFinite(gstPct) && gstPct > 0 ? gstPct : 18,
+      },
     };
   }
 
@@ -358,9 +365,15 @@ export class SettingsService {
    */
   async updateTaxSettings(dto: UpdateTaxSettingsDto) {
     const existing = await this.getRawSettingGroup("tax", DEFAULT_TAX_SETTINGS);
+    const rawPct = dto.gstPercentage !== undefined ? Number(dto.gstPercentage) : Number(existing?.gstPercentage ?? 18);
     const merged = {
       ...existing,
       ...dto,
+      // Always enforce GST-inclusive pricing (no exclusive GST toggle).
+      gstEnabled: true,
+      taxInclusive: true,
+      gstAppliesToDelivery: false,
+      gstPercentage: Number.isFinite(rawPct) && rawPct > 0 ? rawPct : 18,
     };
 
     await this.saveRawSettingGroup("tax", merged);
@@ -479,11 +492,11 @@ export class SettingsService {
           returnWindowDays: Number(delivery.returnWindowDays ?? 7),
         },
         tax: {
-          gstEnabled: Boolean(tax.gstEnabled),
-          gstPercentage: Number(tax.gstPercentage ?? 0),
+          gstEnabled: true,
+          gstPercentage: Number(tax.gstPercentage ?? 18) > 0 ? Number(tax.gstPercentage) : 18,
           gstNumber: tax.gstNumber || null,
-          gstAppliesToDelivery: Boolean(tax.gstAppliesToDelivery),
-          taxInclusive: Boolean(tax.taxInclusive),
+          gstAppliesToDelivery: false,
+          taxInclusive: true,
         },
         manufacturing: (() => {
           const m = manufacturing || {};

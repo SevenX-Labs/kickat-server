@@ -665,13 +665,16 @@ export class ReportsService {
     ]);
 
     const taxSettings = this.settingsService ? await this.settingsService.getTaxSettingsRaw() : null;
-    const defaultGstPercentage = taxSettings?.gstEnabled ? Number(taxSettings.gstPercentage ?? 0) : 0;
+    const rawDefaultPct = Number(taxSettings?.gstPercentage ?? 18);
+    const defaultGstPercentage = Number.isFinite(rawDefaultPct) && rawDefaultPct > 0 ? rawDefaultPct : 18;
 
     const formattedInvoices = orders.map((order) => {
-      const gstPercentage = order.gstPercentage ?? (order.gstAmount && order.subtotal ? Math.round((order.gstAmount / order.subtotal) * 100) : defaultGstPercentage);
-      const taxRate = gstPercentage / 100;
-      const taxableAmount = order.subtotal;
-      const totalTax = order.gstAmount ?? Number((taxableAmount * taxRate).toFixed(2));
+      const gstPercentage = order.gstPercentage && order.gstPercentage > 0 ? order.gstPercentage : defaultGstPercentage;
+      const totalTax =
+        order.gstAmount && order.gstAmount > 0
+          ? order.gstAmount
+          : Number(((order.subtotal * gstPercentage) / (100 + gstPercentage)).toFixed(2));
+      const taxableAmount = Number(Math.max(0, order.subtotal - totalTax).toFixed(2));
       const state = (order.address?.state || 'Maharashtra').toLowerCase();
       const isInterState = !state.includes('maharashtra') && !state.includes('mh');
 

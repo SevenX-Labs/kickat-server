@@ -33,8 +33,9 @@ export function calculateFeesHelper(
       couponDiscount: 0,
       deliveryFee: 0,
       freeDeliveryThreshold: Number(delivery?.freeDeliveryThreshold ?? 0),
-      gstPercentage: 0,
-      gstAppliesToDelivery: Boolean(tax?.gstAppliesToDelivery),
+      gstPercentage: 18,
+      taxInclusive: true,
+      gstAppliesToDelivery: false,
       gstAmount: 0,
       extraFeeName: null,
       extraFeeAmount: 0,
@@ -66,13 +67,11 @@ export function calculateFeesHelper(
     codFee = Number(paymentSettings.cod.extraFee);
   }
 
-  const gstPercentage = tax?.gstEnabled ? Number(tax?.gstPercentage ?? 0) : 0;
-  const taxableBase = tax?.gstAppliesToDelivery
-    ? (discountedSubtotal + deliveryFee)
-    : discountedSubtotal;
-  const gstAmount = gstPercentage > 0
-    ? roundCurrency((taxableBase * gstPercentage) / 100)
-    : 0;
+  // All catalog prices are strictly GST-inclusive (18% by default).
+  // GST is back-calculated for invoices/reports and never added on top.
+  const rawGstPct = Number(tax?.gstPercentage ?? 18);
+  const gstPercentage = Number.isFinite(rawGstPct) && rawGstPct > 0 ? rawGstPct : 18;
+  const gstAmount = roundCurrency((discountedSubtotal * gstPercentage) / (100 + gstPercentage));
 
   let extraFeeAmount = 0;
   let extraFeeName: string | null = null;
@@ -90,7 +89,7 @@ export function calculateFeesHelper(
     }
   }
 
-  const rawGrandTotal = roundCurrency(discountedSubtotal + deliveryFee + gstAmount + extraFeeAmount + codFee);
+  const rawGrandTotal = roundCurrency(discountedSubtotal + deliveryFee + extraFeeAmount + codFee);
   const grandTotal = cleanCouponDiscount > 0 ? Math.max(1, rawGrandTotal) : rawGrandTotal;
 
   return {
@@ -99,7 +98,8 @@ export function calculateFeesHelper(
     deliveryFee: roundCurrency(deliveryFee),
     freeDeliveryThreshold: threshold,
     gstPercentage,
-    gstAppliesToDelivery: Boolean(tax?.gstAppliesToDelivery),
+    taxInclusive: true,
+    gstAppliesToDelivery: false,
     gstAmount: roundCurrency(gstAmount),
     extraFeeName,
     extraFeeAmount: roundCurrency(extraFeeAmount),

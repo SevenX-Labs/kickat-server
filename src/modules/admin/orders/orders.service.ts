@@ -1416,15 +1416,18 @@ export class OrdersService {
     const order = await this.findOrderByIdOrNumber(id);
 
     const taxSettings = this.settingsService ? await this.settingsService.getTaxSettingsRaw() : null;
-    const defaultGstPercentage = taxSettings?.gstEnabled ? Number(taxSettings.gstPercentage ?? 0) : 0;
-    const gstPercentage = order.gstPercentage ?? (order.gstAmount && order.subtotal ? Math.round((order.gstAmount / order.subtotal) * 100) : defaultGstPercentage);
-    const taxRate = gstPercentage / 100;
-    const taxAmount = order.gstAmount ?? Number((order.subtotal * taxRate).toFixed(2));
+    const rawDefaultPct = Number(taxSettings?.gstPercentage ?? 18);
+    const defaultGstPercentage = Number.isFinite(rawDefaultPct) && rawDefaultPct > 0 ? rawDefaultPct : 18;
+    const gstPercentage = order.gstPercentage && order.gstPercentage > 0 ? order.gstPercentage : defaultGstPercentage;
+    const taxAmount =
+      order.gstAmount && order.gstAmount > 0
+        ? order.gstAmount
+        : Number(((order.subtotal * gstPercentage) / (100 + gstPercentage)).toFixed(2));
     const cgst = Number((taxAmount / 2).toFixed(2));
     const sgst = Number((taxAmount / 2).toFixed(2));
 
     const invoiceItems = order.items.map((item) => {
-      const itemTax = Number((item.totalPrice * taxRate).toFixed(2));
+      const itemTax = Number(((item.totalPrice * gstPercentage) / (100 + gstPercentage)).toFixed(2));
       return {
         id: item.id,
         productId: item.productId,

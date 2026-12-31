@@ -1060,11 +1060,8 @@ export class OrdersService {
     const order = await this.findOrderAndVerifyOwnership(userId, id);
 
     const taxSettings = await this.settingsService.getTaxSettingsRaw();
-    const gstEnabled = Boolean(taxSettings.gstEnabled);
-    const gstPercentage = Number(taxSettings.gstPercentage ?? 0);
-    const taxAmount = gstEnabled
-      ? Math.round(order.subtotal * (gstPercentage / 100) * 100) / 100
-      : 0;
+    const gstPercentage = order.gstPercentage ?? (Number(taxSettings.gstPercentage ?? 18) > 0 ? Number(taxSettings.gstPercentage) : 18);
+    const gstAmount = order.gstAmount ?? (Math.round(((order.subtotal * gstPercentage) / (100 + gstPercentage)) * 100) / 100);
 
     return {
       success: true,
@@ -1081,11 +1078,12 @@ export class OrdersService {
           couponDiscount: ((order as any).couponDiscountPaise ?? 0) / 100,
           coinsUsed: (order as any).coinsUsed ?? 0,
           coinDiscount: ((order as any).coinDiscountPaise ?? 0) / 100,
-          gstEnabled: (order.gstPercentage ?? 0) > 0,
+          gstEnabled: true,
+          taxInclusive: true,
           gstNumber: taxSettings.gstNumber || null,
-          gstPercentage: order.gstPercentage ?? 0,
-          gstAmount: order.gstAmount ?? 0,
-          taxAmount: order.gstAmount ?? 0,
+          gstPercentage,
+          gstAmount,
+          taxAmount: gstAmount,
           extraFeeName: order.extraFeeName,
           extraFeeAmount: order.extraFeeAmount ?? 0,
           deliveryFee: order.deliveryFee,
