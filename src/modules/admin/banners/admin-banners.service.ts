@@ -80,7 +80,7 @@ export class AdminBannersService {
       buttonText: banner.buttonText || '',
       imageUrl: banner.imageUrl || null,
       mobileImageUrl: banner.mobileImageUrl || null,
-      mobileImageMissing: banner.bannerKind === 'IMAGE' && !banner.mobileImageUrl,
+      mobileImageMissing: false,
       imageAlt: banner.imageAlt || '',
       textAlign: banner.textAlign || 'LEFT',
       textTone: banner.textTone || 'LIGHT',
@@ -197,13 +197,7 @@ export class AdminBannersService {
       }
     } else {
       if (!imageUrl) {
-        throw new BadRequestException('Desktop image (1920×640px, 3:1) is required for an Image Banner.');
-      }
-      // Both images are required for new image banners.
-      // Existing legacy banners missing mobileImageUrl stay editable so admin sees "Mobile image missing".
-      const hadMissingMobile = Boolean(existing && !existing.mobileImageUrl);
-      if (!mobileImageUrl && (!existing || !hadMissingMobile)) {
-        throw new BadRequestException('Mobile image (1080×810px, 4:3) is required for an Image Banner.');
+        throw new BadRequestException('Banner image (1920×640px, 3:1 recommended) is required for an Image Banner.');
       }
       if (!imageAlt || imageAlt.length < 2) {
         throw new BadRequestException('Image description (alt text) is required.');
