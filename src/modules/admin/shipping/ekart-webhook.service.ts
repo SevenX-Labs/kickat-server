@@ -17,6 +17,10 @@ import { PaymentsService } from '../../payments/payments.service';
 import * as crypto from 'crypto';
 import { OrderTrackingEventsService } from './order-tracking-events.service';
 import { ParsedTrackingEvent, parseProviderTimestamp } from './tracking-events.util';
+import {
+  isStockDeductedForOrder,
+  restoreOrderStockOnce,
+} from '../../orders/order-cancellation.util';
 
 export const EKART_STATUS_MAP: Record<string, OrderStatusEnum> = {
   'DELIVERED': OrderStatusEnum.DELIVERED,
@@ -261,6 +265,7 @@ export class EkartWebhookService {
   canAdvanceStatus(
     currentStatus: OrderStatusEnum,
     newStatus: OrderStatusEnum,
+    cancellationState?: string | null,
   ): boolean {
     if (currentStatus === newStatus) return false;
 
@@ -271,6 +276,19 @@ export class EkartWebhookService {
       currentStatus === OrderStatusEnum.RTO_DELIVERED
     ) {
       return false;
+    }
+
+    // If the courier delivers the parcel even though cancellation was started,
+    // allow advancing to DELIVERED so we close the cancellation and offer a return.
+    if (
+      cancellationState === 'CANCELLATION_STARTED' &&
+      (newStatus === OrderStatusEnum.OUT_FOR_DELIVERY ||
+        newStatus === OrderStatusEnum.DELIVERED ||
+        newStatus === OrderStatusEnum.RTO_INITIATED ||
+        newStatus === OrderStatusEnum.RTO_IN_TRANSIT ||
+        newStatus === OrderStatusEnum.RTO_DELIVERED)
+    ) {
+      return true;
     }
 
     if (newStatus === OrderStatusEnum.CANCELLED) return true;
@@ -505,7 +523,13 @@ export class EkartWebhookService {
     // Check progression
     let shouldAdvanceStatus = false;
     if (normalizedStatus) {
-      if (this.canAdvanceStatus(order.orderStatus, normalizedStatus)) {
+      if (
+        this.canAdvanceStatus(
+          order.orderStatus,
+          normalizedStatus,
+          order.cancellationState,
+        )
+      ) {
         shouldAdvanceStatus = true;
       } else {
         this.logger.log(
@@ -513,6 +537,13 @@ export class EkartWebhookService {
         );
       }
     }
+
+    // Never turn an active cancellation straight into CANCELLED via a generic webhook
+    // without going through stock-once + refund-once handling.
+    const isPreCollectionWebhookCancel =
+      normalizedStatus === OrderStatusEnum.CANCELLED &&
+      shouldAdvanceStatus &&
+      !['RTO_INITIATED', 'RTO_IN_TRANSIT'].includes(order.orderStatus);
 
     // Build update payload
     const updateData: Prisma.OrderUpdateInput = {};
@@ -536,16 +567,41 @@ export class EkartWebhookService {
           ? new Date()
           : delDate;
         if (
+          order.cancellationState === 'CANCELLATION_STARTED' ||
+          order.cancellationState === 'PENDING_COURIER_CANCEL'
+        ) {
+          updateData.cancellationState = 'CLOSED_DELIVERED';
+          updateData.courierCancelStatus = null;
+          updateData.courierCancelError = null;
+          updateData.courierCancelNextRetryAt = null;
+        }
+        if (
           order.paymentMethod === PaymentMethodEnum.COD &&
           order.paymentStatus === PaymentStatusEnum.PENDING
         ) {
           updateData.paymentStatus = PaymentStatusEnum.COMPLETED;
         }
+      } else if (normalizedStatus === OrderStatusEnum.RTO_DELIVERED) {
+        if (order.cancellationState === 'CANCELLATION_STARTED') {
+          updateData.cancellationState = 'CANCELLED';
+          updateData.cancelledAt = order.cancelledAt || new Date();
+          updateData.courierCancelStatus = 'CANCELLED';
+          updateData.courierCancelError = null;
+          updateData.courierCancelNextRetryAt = null;
+        }
+      } else if (isPreCollectionWebhookCancel) {
+        updateData.cancellationState = 'CANCELLED';
+        updateData.cancelledAt = order.cancelledAt || (ctime ? new Date(ctime) : new Date());
+        updateData.cancelReason = order.cancelReason || 'Cancelled by courier';
+        updateData.courierCancelStatus = 'CANCELLED';
+        updateData.courierCancelError = null;
+        updateData.courierCancelNextRetryAt = null;
       }
     }
 
     // Transaction
     let updatedOrder = order;
+    let statusWasClaimed = false;
     try {
       updatedOrder = await this.prisma.$transaction(async (tx) => {
         await tx.webhookLog.create({
@@ -559,6 +615,24 @@ export class EkartWebhookService {
         });
 
         if (Object.keys(updateData).length > 0) {
+          if (shouldAdvanceStatus && normalizedStatus && typeof tx.order.updateMany === 'function') {
+            const claim = await tx.order.updateMany({
+              where: { id: order.id, orderStatus: order.orderStatus },
+              data: updateData as any,
+            });
+            if (claim.count === 0) {
+              return order;
+            }
+            statusWasClaimed = true;
+            if (updateData.paymentStatus === PaymentStatusEnum.COMPLETED) {
+              await tx.payment.updateMany({
+                where: { orderId: order.id, status: PaymentStatusEnum.PENDING },
+                data: { status: PaymentStatusEnum.COMPLETED },
+              });
+            }
+            return { ...order, ...(updateData as any) };
+          }
+
           const res = await tx.order.update({
             where: { id: order.id },
             data: updateData,
@@ -569,6 +643,7 @@ export class EkartWebhookService {
               address: true,
             },
           });
+          statusWasClaimed = res.orderStatus !== order.orderStatus;
 
           if (updateData.paymentStatus === PaymentStatusEnum.COMPLETED) {
             await tx.payment.updateMany({
@@ -631,8 +706,18 @@ export class EkartWebhookService {
       }
     }
 
-    // RTO_DELIVERED side-effects: restock inventory + initiate refund
+    // Ekart CANCELLED webhook side-effects: restore stock once + refund once.
     if (
+      statusWasClaimed &&
+      isPreCollectionWebhookCancel &&
+      updatedOrder.orderStatus === OrderStatusEnum.CANCELLED
+    ) {
+      await this.handleCourierCancelledSideEffects(order);
+    }
+
+    // RTO_DELIVERED side-effects: restock inventory ONCE + initiate refund ONCE.
+    if (
+      statusWasClaimed &&
       updatedOrder.orderStatus === OrderStatusEnum.RTO_DELIVERED &&
       order.orderStatus !== OrderStatusEnum.RTO_DELIVERED
     ) {
@@ -675,7 +760,49 @@ export class EkartWebhookService {
     return Promise.resolve(null);
   }
 
-  private async handleRtoDelivered(order: any): Promise<void> {
+  /** Restores stock once and refunds once when a courier webhook transitions an order to CANCELLED. */
+  protected async handleCourierCancelledSideEffects(order: any): Promise<void> {
+    try {
+      if (isStockDeductedForOrder(order)) {
+        const items =
+          typeof this.prisma.orderItem?.findMany === 'function'
+            ? await this.prisma.orderItem.findMany({ where: { orderId: order.id } })
+            : [];
+        if (items.length > 0 && order.cancellationRestock !== false) {
+          await this.prisma.$transaction(async (tx) => {
+            await restoreOrderStockOnce(tx, order.id, items, { restock: true });
+          });
+        }
+      }
+
+      if (
+        order.paymentMethod !== PaymentMethodEnum.COD &&
+        order.paymentStatus === PaymentStatusEnum.COMPLETED &&
+        this.paymentsService
+      ) {
+        const refund = await this.paymentsService
+          .initiateRefundForOrder({
+            orderId: order.id,
+            reason: order.cancelReason || 'Cancelled by courier',
+          })
+          .catch((err: any) => ({
+            refundInitiated: false,
+            message: err?.message || String(err),
+          }));
+        if (!refund.refundInitiated) {
+          this.logger.error(
+            `Refund NOT initiated for courier-cancelled order ${order.orderNumber}: ${refund.message}`,
+          );
+        }
+      }
+    } catch (err: any) {
+      this.logger.error(
+        `handleCourierCancelledSideEffects failed for order ${order.id}: ${err.message}`,
+      );
+    }
+  }
+
+  async handleRtoDelivered(order: any): Promise<void> {
     const now = new Date();
 
     try {
@@ -685,30 +812,67 @@ export class EkartWebhookService {
       });
       if (!fullOrder) return;
 
-      await this.prisma.$transaction(async (tx) => {
-        await tx.order.update({
-          where: { id: order.id },
-          data: { rtoDeliveredAt: now },
-        });
-
-        for (const item of fullOrder.items) {
-          await tx.product.update({
-            where: { id: item.productId },
-            data: { stock: { increment: item.quantity } },
+      const restockResult = await this.prisma.$transaction(async (tx) => {
+        let rtoClaimed = true;
+        if (typeof tx.order.updateMany === 'function') {
+          const rtoClaim = await tx.order.updateMany({
+            where: { id: order.id, rtoDeliveredAt: null },
+            data: {
+              rtoDeliveredAt: now,
+              ...(fullOrder.cancellationState === 'CANCELLATION_STARTED'
+                ? {
+                    cancellationState: 'CANCELLED',
+                    cancelledAt: fullOrder.cancelledAt || now,
+                    courierCancelStatus: 'CANCELLED',
+                    courierCancelError: null,
+                    courierCancelNextRetryAt: null,
+                  }
+                : {}),
+            },
           });
-
-          if (item.variantId) {
-            await tx.productVariant.update({
-              where: { id: item.variantId },
-              data: { stock: { increment: item.quantity } },
-            });
-          }
+          rtoClaimed = rtoClaim ? rtoClaim.count > 0 : true;
+        } else {
+          await tx.order.update({
+            where: { id: order.id },
+            data: { rtoDeliveredAt: now },
+          });
         }
+
+        if (!rtoClaimed) {
+          return { rtoClaimed: false, restored: false, events: [] };
+        }
+
+        const shouldRestock =
+          fullOrder.cancellationRestock !== false &&
+          isStockDeductedForOrder(fullOrder);
+
+        if (!shouldRestock) {
+          return { rtoClaimed: true, restored: false, events: [] };
+        }
+
+        const res = await restoreOrderStockOnce(tx, order.id, fullOrder.items || [], {
+          now,
+          restock: true,
+        });
+        return { rtoClaimed: true, ...res };
       });
 
-      this.logger.log(
-        `RTO delivered for order ${fullOrder.orderNumber}: inventory restocked (${fullOrder.items.length} items).`,
-      );
+      if (!restockResult.rtoClaimed) {
+        this.logger.log(
+          `RTO delivered for order ${fullOrder.orderNumber}: already processed (duplicate skipped).`,
+        );
+        return;
+      }
+
+      if (restockResult.restored) {
+        this.logger.log(
+          `RTO delivered for order ${fullOrder.orderNumber}: inventory restocked once (${restockResult.events.length} item(s), variant-or-product only).`,
+        );
+      } else {
+        this.logger.log(
+          `RTO delivered for order ${fullOrder.orderNumber}: stock already restored or restock skipped.`,
+        );
+      }
 
       if (
         fullOrder.paymentMethod !== PaymentMethodEnum.COD &&
@@ -721,7 +885,10 @@ export class EkartWebhookService {
           const refund = await this.paymentsService.initiateRefundForOrder({
             orderId: fullOrder.id,
             amount: fullOrder.grandTotal,
-            reason: 'RTO — parcel returned to origin',
+            reason:
+              fullOrder.cancellationState === 'CANCELLATION_STARTED'
+                ? fullOrder.cancelReason || 'Order cancelled — parcel returned to origin'
+                : 'RTO — parcel returned to origin',
           });
           if (refund.refundInitiated) {
             this.logger.log(

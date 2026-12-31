@@ -196,7 +196,22 @@ export interface ShippingProvider {
   cancelShipment?(params: {
     shiprocketOrderId?: string | null;
     shiprocketShipmentId?: string | null;
-  }): Promise<{ success: boolean; message: string }>;
+    /** True when the courier has already collected the parcel (in transit recall / RTO). */
+    collected?: boolean;
+  }): Promise<{
+    success: boolean;
+    message: string;
+    cancelOutcome?:
+      | 'CANCELLED'
+      | 'RTO_REQUESTED'
+      | 'ALREADY_PICKED_UP'
+      | 'OUT_FOR_DELIVERY'
+      | 'DELIVERED'
+      | 'UNSUPPORTED'
+      | 'MANUAL_REQUIRED'
+      | 'TRANSIENT_ERROR'
+      | 'REJECTED';
+  }>;
   /**
    * Pulls the raw courier scan activities for a forward shipment by AWB.
    * Optional so providers without tracking (e.g. the null provider) stay valid.

@@ -149,6 +149,7 @@ export class ShipmentTrackingSyncService {
         orderNumber: true,
         userId: true,
         orderStatus: true,
+        cancellationState: true,
         paymentMethod: true,
         paymentStatus: true,
         trackingNumber: true,
@@ -212,6 +213,32 @@ export class ShipmentTrackingSyncService {
       )
     ) {
       await this.delhiveryWebhook.processPayload(result.latestStatusPayload);
+    } else if (
+      !result.latestStatusPayload &&
+      events.some((e) => e.stage === 'RTO_DELIVERED')
+    ) {
+      // Providers without latestStatusPayload (e.g. Ekart polling): route
+      // RTO_DELIVERED through the shared webhook pipeline so stock + refund run once.
+      const claim = await this.prisma.order.updateMany({
+        where: {
+          id: order.id,
+          orderStatus: {
+            notIn: [
+              OrderStatusEnum.DELIVERED,
+              OrderStatusEnum.CANCELLED,
+              OrderStatusEnum.RETURNED,
+              OrderStatusEnum.RTO_DELIVERED,
+            ],
+          },
+        },
+        data: { orderStatus: OrderStatusEnum.RTO_DELIVERED },
+      });
+      if (claim.count > 0) {
+        await this.webhookService.handleRtoDelivered({
+          ...order,
+          orderStatus: OrderStatusEnum.RTO_DELIVERED,
+        });
+      }
     }
 
     const statusAdvancedTo = await this.advanceOrderStatusFromEvents(
@@ -233,6 +260,7 @@ export class ShipmentTrackingSyncService {
       orderNumber: string;
       userId: string;
       orderStatus: OrderStatusEnum;
+      cancellationState?: string | null;
       paymentMethod?: PaymentMethodEnum | null;
       paymentStatus?: PaymentStatusEnum | null;
       trackingNumber: string | null;
@@ -264,18 +292,32 @@ export class ShipmentTrackingSyncService {
 
     if (
       !target ||
-      !this.webhookService.canAdvanceStatus(order.orderStatus, target)
+      !this.webhookService.canAdvanceStatus(
+        order.orderStatus,
+        target,
+        order.cancellationState,
+      )
     ) {
       return undefined;
     }
 
     const updateData: any = { orderStatus: target };
-    if (
-      target === OrderStatusEnum.DELIVERED &&
-      order.paymentMethod === PaymentMethodEnum.COD &&
-      order.paymentStatus === PaymentStatusEnum.PENDING
-    ) {
-      updateData.paymentStatus = PaymentStatusEnum.COMPLETED;
+    if (target === OrderStatusEnum.DELIVERED) {
+      if (
+        order.cancellationState === 'CANCELLATION_STARTED' ||
+        order.cancellationState === 'PENDING_COURIER_CANCEL'
+      ) {
+        updateData.cancellationState = 'CLOSED_DELIVERED';
+        updateData.courierCancelStatus = null;
+        updateData.courierCancelError = null;
+        updateData.courierCancelNextRetryAt = null;
+      }
+      if (
+        order.paymentMethod === PaymentMethodEnum.COD &&
+        order.paymentStatus === PaymentStatusEnum.PENDING
+      ) {
+        updateData.paymentStatus = PaymentStatusEnum.COMPLETED;
+      }
     }
 
     // Optimistic: only advance if no webhook moved the order meanwhile.

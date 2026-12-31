@@ -14,6 +14,10 @@ import {
   mapProviderStatusToStage,
   ParsedTrackingEvent,
 } from './tracking-events.util';
+import {
+  isStockDeductedForOrder,
+  restoreOrderStockOnce,
+} from '../../orders/order-cancellation.util';
 
 const RETURN_PROGRESS = [
   'INITIATED',
@@ -169,24 +173,21 @@ export class DelhiveryWebhookService extends EkartWebhookService {
         },
         data: {
           orderStatus: OrderStatusEnum.CANCELLED,
+          cancellationState: 'CANCELLED',
           cancelledAt: fields.ctime ? new Date(fields.ctime) : new Date(),
-          cancelReason: 'Shipment cancelled by seller',
+          cancelReason: order.cancelReason || 'Shipment cancelled by seller',
+          courierCancelStatus: 'CANCELLED',
+          courierCancelError: null,
+          courierCancelNextRetryAt: null,
         },
       });
       if (count === 0) return false;
 
-      const items = await tx.orderItem.findMany({
-        where: { orderId: order.id },
-      });
-      for (const item of items) {
-        const data = { stock: { increment: item.quantity } };
-        await tx.product.update({ where: { id: item.productId }, data });
-        if (item.variantId) {
-          await tx.productVariant.update({
-            where: { id: item.variantId },
-            data,
-          });
-        }
+      if (isStockDeductedForOrder(order) && order.cancellationRestock !== false) {
+        const items = await tx.orderItem.findMany({
+          where: { orderId: order.id },
+        });
+        await restoreOrderStockOnce(tx, order.id, items, { restock: true });
       }
       return true;
     });

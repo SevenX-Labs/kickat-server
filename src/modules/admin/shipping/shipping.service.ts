@@ -1,4 +1,9 @@
 import { OrderTrackingEventsService } from "./order-tracking-events.service";
+import {
+  classifyCourierCancelError,
+  CourierCancelOutcome,
+  isCancellationBlockingFulfillment,
+} from '../../orders/order-cancellation.util';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { ConfigService } from '@nestjs/config';
 import { NullShippingProvider } from './providers/null-shipping.provider';
@@ -503,6 +508,12 @@ export class ShippingService {
   async assignCourier(id: string, dto: AssignCourierDto) {
     const order = await this.findOrderByAnyIdentifier(id);
 
+    if (isCancellationBlockingFulfillment(order)) {
+      throw new BadRequestException(
+        'Cannot assign a courier to a cancelled order or an order with cancellation in progress.',
+      );
+    }
+
     const courierCode = dto.courierPartner.substring(0, 3).toUpperCase();
     const generatedAwb = `AWB-${courierCode}-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const finalAwb = dto.awbNumber ? dto.awbNumber.trim() : generatedAwb;
@@ -594,6 +605,26 @@ export class ShippingService {
    */
   async updateShipmentStatus(id: string, dto: UpdateShipmentStatusDto) {
     const order = await this.findOrderByAnyIdentifier(id);
+
+    if (dto.status === OrderStatusEnum.CANCELLED) {
+      throw new BadRequestException(
+        'Use the Cancel Order flow to cancel an order so courier cancellation, stock, and refunds run safely.',
+      );
+    }
+    if (
+      isCancellationBlockingFulfillment(order) &&
+      (
+        [
+          OrderStatusEnum.PLACED,
+          OrderStatusEnum.PROCESSING,
+          OrderStatusEnum.PACKED,
+        ] as OrderStatusEnum[]
+      ).includes(dto.status)
+    ) {
+      throw new BadRequestException(
+        'Cannot pack or revert a cancelled order or an order with cancellation in progress.',
+      );
+    }
 
     const updated = await this.prisma.order.update({
       where: { id: order.id },
@@ -1027,6 +1058,29 @@ export class ShippingService {
     this.activeShipmentLocks.add(order.id);
 
     try {
+      // 0. Never book or pack a cancelled order or one whose cancellation is in progress.
+      if (isCancellationBlockingFulfillment(order)) {
+        this.logger.warn(
+          `Skipping shipment booking for order ${order.orderNumber}: status=${order.orderStatus}, cancellationState=${(order as any).cancellationState}.`,
+        );
+        return {
+          success: false,
+          message:
+            'Cannot book a shipment for a cancelled order or an order with cancellation in progress.',
+          isExisting: false,
+          isAwbAssigned: false,
+          data: {
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            shiprocketOrderId: order.shiprocketOrderId,
+            shiprocketShipmentId: order.shiprocketShipmentId,
+            courierPartner: order.courierPartner,
+            trackingNumber: order.trackingNumber,
+            status: order.orderStatus,
+          },
+        };
+      }
+
       // 1. Idempotency check: if AWB is already assigned, DO NOT assign another AWB
       if (
         order.trackingNumber &&
@@ -1272,6 +1326,45 @@ export class ShippingService {
           await this.shippingProvider.createShipment(shipmentParams);
         remoteOrderId = result.orderId ? String(result.orderId) : null;
         shipmentId = result.shipmentId ? String(result.shipmentId) : null;
+
+        // Re-check atomically: if a cancellation raced in while createShipment was in flight,
+        // cancel the newly created booking immediately and NEVER mark the order PACKED.
+        const latestBeforeSave =
+          typeof this.prisma.order.findUnique === 'function'
+            ? await this.prisma.order.findUnique({
+                where: { id: order.id },
+                select: { orderStatus: true, cancellationState: true },
+              })
+            : null;
+        if (latestBeforeSave && isCancellationBlockingFulfillment(latestBeforeSave)) {
+          this.logger.warn(
+            `Order ${order.orderNumber} was cancelled while courier booking was in flight; cancelling new shipment ${shipmentId || remoteOrderId}.`,
+          );
+          if (typeof this.shippingProvider.cancelShipment === 'function') {
+            await this.shippingProvider
+              .cancelShipment({
+                shiprocketOrderId: remoteOrderId,
+                shiprocketShipmentId: shipmentId,
+                collected: false,
+              })
+              .catch((err: any) =>
+                this.logger.error(
+                  `Failed to cancel raced shipment for ${order.orderNumber}: ${err?.message || err}`,
+                ),
+              );
+          }
+          return {
+            success: false,
+            message: 'Order was cancelled during shipment creation; new booking cancelled.',
+            isExisting: false,
+            isAwbAssigned: false,
+            data: {
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              status: latestBeforeSave.orderStatus,
+            },
+          };
+        }
 
         // Advance order status to PACKED when AWB is returned atomically with shipment
         const shouldAdvanceToPacked =
@@ -1595,9 +1688,13 @@ export class ShippingService {
    * for an unsupported provider, because the customer-facing cancel flow calls
    * it as a best-effort cleanup step and must not fail because of it.
    */
-  async cancelShipmentForOrder(orderIdentifier: string): Promise<{
+  async cancelShipmentForOrder(
+    orderIdentifier: string,
+    options?: { collected?: boolean },
+  ): Promise<{
     success: boolean;
     message: string;
+    cancelOutcome: CourierCancelOutcome;
     data?: {
       orderId: string;
       orderNumber: string;
@@ -1608,12 +1705,13 @@ export class ShippingService {
     const order = await this.findOrderByAnyIdentifier(orderIdentifier);
 
     // Nothing was ever pushed to the provider -> nothing to cancel.
-    if (!order.shiprocketOrderId && !order.shiprocketShipmentId) {
+    if (!order.shiprocketOrderId && !order.shiprocketShipmentId && !order.trackingNumber) {
       this.logger.log(
         `No provider shipment exists for order ${order.orderNumber}; skipping provider cancellation.`,
       );
       return {
         success: true,
+        cancelOutcome: 'CANCELLED',
         message: 'No provider shipment to cancel for this order',
         data: {
           orderId: order.id,
@@ -1633,21 +1731,58 @@ export class ShippingService {
       );
       return {
         success: false,
+        cancelOutcome: 'UNSUPPORTED',
         message: `Provider ${provider.providerName} does not support shipment cancellation`,
       };
     }
 
-    const result = await provider.cancelShipment({
-      shiprocketOrderId: order.shiprocketOrderId,
-      shiprocketShipmentId: order.shiprocketShipmentId,
-    });
+    let result: Awaited<ReturnType<NonNullable<ShippingProvider['cancelShipment']>>>;
+    try {
+      result = await provider.cancelShipment({
+        shiprocketOrderId: order.shiprocketOrderId,
+        shiprocketShipmentId: order.shiprocketShipmentId || order.trackingNumber,
+        collected: options?.collected,
+      });
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      const isNetworkOrTimeout =
+        err?.name === 'TimeoutError' ||
+        err?.name === 'AbortError' ||
+        /timeout|timed out|could not reach|network|econn|etimedout/i.test(msg);
+      const cancelOutcome = classifyCourierCancelError(msg, {
+        isNetworkOrTimeout,
+      });
+      this.logger.warn(
+        `Provider shipment cancellation error for order ${order.orderNumber}: ${msg} (outcome=${cancelOutcome})`,
+      );
+      return {
+        success: false,
+        cancelOutcome,
+        message: msg,
+        data: {
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          shiprocketOrderId: order.shiprocketOrderId,
+          shiprocketShipmentId: order.shiprocketShipmentId,
+        },
+      };
+    }
+
+    const cancelOutcome: CourierCancelOutcome =
+      result.cancelOutcome ||
+      (result.success
+        ? options?.collected
+          ? 'RTO_REQUESTED'
+          : 'CANCELLED'
+        : classifyCourierCancelError(result.message || ''));
 
     this.logger.log(
-      `Provider shipment cancellation for order ${order.orderNumber}: ${result.message}`,
+      `Provider shipment cancellation for order ${order.orderNumber}: ${result.message} (outcome=${cancelOutcome})`,
     );
 
     return {
       success: result.success,
+      cancelOutcome,
       message: result.message,
       data: {
         orderId: order.id,
@@ -1664,9 +1799,9 @@ export class ShippingService {
   async bookShipment(orderIdentifier: string) {
     const order = await this.findOrderByAnyIdentifier(orderIdentifier);
 
-    if (order.orderStatus === OrderStatusEnum.CANCELLED) {
+    if (isCancellationBlockingFulfillment(order)) {
       throw new BadRequestException(
-        'Cannot ship a cancelled order.',
+        'Cannot ship a cancelled order or an order with cancellation in progress.',
       );
     }
 

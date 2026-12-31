@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { classifyCourierCancelError } from '../../../orders/order-cancellation.util';
 import { delhiveryTimeMs, DELHIVERY_FAILED_PICKUP,
   DELHIVERY_NOT_RECEIVED,
   mapDelhiveryStatus } from '../delhivery-status.util';
@@ -421,21 +422,47 @@ export class DelhiveryProvider implements ShippingProvider {
   async cancelShipment(params: {
     shiprocketOrderId?: string | null;
     shiprocketShipmentId?: string | null;
-  }): Promise<{ success: boolean; message: string }> {
+    collected?: boolean;
+  }): Promise<{
+    success: boolean;
+    message: string;
+    cancelOutcome?:
+      | 'CANCELLED'
+      | 'RTO_REQUESTED'
+      | 'ALREADY_PICKED_UP'
+      | 'OUT_FOR_DELIVERY'
+      | 'DELIVERED'
+      | 'UNSUPPORTED'
+      | 'MANUAL_REQUIRED'
+      | 'TRANSIENT_ERROR'
+      | 'REJECTED';
+  }> {
     const waybill = (params.shiprocketShipmentId || '').trim();
     if (!waybill) {
-      return { success: false, message: 'No Delhivery waybill to cancel' };
+      return {
+        success: false,
+        message: 'No Delhivery waybill to cancel',
+        cancelOutcome: 'REJECTED',
+      };
     }
     const res = await this.request('/api/p/edit', {
       method: 'POST',
       body: JSON.stringify({ waybill, cancellation: 'true' }),
     });
     const success = String(res?.status).toLowerCase() === 'true';
+    const detail = toText(res?.remark || res?.error) || 'no reason given';
     return {
       success,
+      cancelOutcome: success
+        ? params.collected
+          ? 'RTO_REQUESTED'
+          : 'CANCELLED'
+        : classifyCourierCancelError(detail),
       message: success
-        ? `Delhivery shipment ${waybill} cancelled successfully`
-        : `Delhivery did not cancel ${waybill}: ${toText(res?.remark || res?.error) || 'no reason given'}`,
+        ? params.collected
+          ? `Delhivery recall / RTO requested for ${waybill}`
+          : `Delhivery shipment ${waybill} cancelled successfully`
+        : `Delhivery did not cancel ${waybill}: ${detail}`,
     };
   }
 

@@ -11,6 +11,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
 import { CacheKeys } from '../../common/redis/cache-keys';
+import { isCancellationBlockingFulfillment } from '../orders/order-cancellation.util';
 import { hidePrivateData } from '../../common/utils/private-data.util';
 import { ShippingService } from '../admin/shipping/shipping.service';
 import { RazorpayService } from './razorpay.service';
@@ -324,12 +325,13 @@ export class PaymentsService {
       select: {
         orderNumber: true,
         orderStatus: true,
+        cancellationState: true,
         shiprocketShipmentId: true,
         trackingNumber: true,
       },
     });
 
-    if (!order || order.orderStatus === OrderStatusEnum.CANCELLED) {
+    if (!order || isCancellationBlockingFulfillment(order)) {
       return false;
     }
 

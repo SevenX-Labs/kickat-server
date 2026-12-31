@@ -108,6 +108,11 @@ export class PickupSchedulerService {
           OrderStatusEnum.PACKED,
         ],
       },
+      // Never pick up cancelled orders or orders whose cancellation is in progress.
+      OR: [
+        { cancellationState: null },
+        { cancellationState: 'CLOSED_DELIVERED' },
+      ],
       // Delhivery closed these waybills; they need a new booking.
       trackingEvents: { none: { rawStatus: 'NOT PICKED' } },
       ...(placedBefore ? { createdAt: { lt: placedBefore } } : {}),

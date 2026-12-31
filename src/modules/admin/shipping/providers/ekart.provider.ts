@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { classifyCourierCancelError } from '../../../orders/order-cancellation.util';
 import {
   AssignAwbParams,
   AssignAwbResult,
@@ -688,7 +689,21 @@ export class EkartProvider implements ShippingProvider {
   async cancelShipment(params: {
     shiprocketOrderId?: string | null;
     shiprocketShipmentId?: string | null;
-  }): Promise<{ success: boolean; message: string }> {
+    collected?: boolean;
+  }): Promise<{
+    success: boolean;
+    message: string;
+    cancelOutcome?:
+      | 'CANCELLED'
+      | 'RTO_REQUESTED'
+      | 'ALREADY_PICKED_UP'
+      | 'OUT_FOR_DELIVERY'
+      | 'DELIVERED'
+      | 'UNSUPPORTED'
+      | 'MANUAL_REQUIRED'
+      | 'TRANSIENT_ERROR'
+      | 'REJECTED';
+  }> {
     const trackingId = (
       params.shiprocketShipmentId || params.shiprocketOrderId || ''
     ).trim();
@@ -697,6 +712,21 @@ export class EkartProvider implements ShippingProvider {
       return {
         success: false,
         message: 'No tracking ID supplied for Ekart cancellation',
+        cancelOutcome: 'REJECTED',
+      };
+    }
+
+    // Ekart Elite only allows API cancellation BEFORE pickup. Once collected /
+    // in transit, Ekart requires portal support intercept or doorstep refusal.
+    if (params.collected) {
+      this.logger.warn(
+        `Ekart shipment ${trackingId} is already collected; API cannot recall in transit.`,
+      );
+      return {
+        success: false,
+        cancelOutcome: 'MANUAL_REQUIRED',
+        message:
+          'Ekart does not support automated cancellation after pickup. Raise an intercept request in the Ekart portal or have the customer refuse delivery at the door.',
       };
     }
 
@@ -704,14 +734,36 @@ export class EkartProvider implements ShippingProvider {
 
     const url = `/api/v1/package/cancel?tracking_id=${encodeURIComponent(trackingId)}`;
 
-    const res = await this.requestWithAuth<Record<string, unknown>>(url, {
-      method: 'DELETE',
-    });
+    try {
+      const res = await this.requestWithAuth<Record<string, unknown>>(url, {
+        method: 'DELETE',
+      });
+      if (res && res.status === false) {
+        const detail = String(res.remark || res.message || res.error || 'Ekart rejected cancellation');
+        return {
+          success: false,
+          cancelOutcome: classifyCourierCancelError(detail),
+          message: `Ekart did not cancel ${trackingId}: ${detail}`,
+        };
+      }
+    } catch (err: any) {
+      const detail = err?.message || String(err);
+      const outcome = classifyCourierCancelError(detail);
+      if (outcome === 'TRANSIENT_ERROR') {
+        throw err;
+      }
+      return {
+        success: false,
+        cancelOutcome: outcome,
+        message: detail,
+      };
+    }
 
     this.logger.log(`Ekart shipment ${trackingId} cancellation response received.`);
 
     return {
       success: true,
+      cancelOutcome: 'CANCELLED',
       message: `Ekart shipment ${trackingId} cancelled successfully`,
     };
   }
